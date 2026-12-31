@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import pandas as pd
 import polars as pl
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -121,7 +122,11 @@ class CacheTests(unittest.TestCase):
     def test_unpublished_season_is_skipped(self):
         self.remote.side_effect = lambda url: None if "2027" in url else (url, self.version)
         with self.assertLogs(cfb_data.log, logging.WARNING):
-            frame = cfb_data.load_pbp([2026, 2027], lambda raw: raw)
+            frame = cfb_data.load_pbp(
+                [2026, 2027],
+                pd.DataFrame({"game_id": [], "week": []}),
+                lambda raw, schedule: raw,
+            )
         self.assertEqual(len(frame), 1)
 
     def test_withdrawn_file_keeps_the_saved_copy_and_says_so(self):
@@ -178,6 +183,54 @@ class MixedSeasonTests(unittest.TestCase):
                 self.assertEqual(pbp.sack.tolist(), [False, True, False, False])
                 self.assertEqual(pbp.turnover_vec.tolist(), [True, False, False, True])
                 self.assertEqual(pbp.homeScore.tolist(), [21, 21, 30, 30])
+
+
+class PostseasonTests(unittest.TestCase):
+    # A 15-week season; the division III playoff game is already in its real week.
+    RAW = {
+        "game_id": [1, 2, 3, 4, 5, 6],
+        "season": [2025] * 6,
+        "week": [1, 13, 15, 13, 1, 1],
+        "season_type": ["regular", "regular", "regular", "postseason", "postseason", "postseason"],
+        "start_date": [
+            "2025-08-30T16:00Z", "2025-11-22T17:00Z", "2025-12-06T17:00Z",
+            "2025-11-22T18:00Z", "2025-12-13T17:00Z", "2026-01-01T17:00Z",
+        ],
+    }
+
+    def test_bowls_follow_the_regular_season(self):
+        placed = cfb_data.place_postseason(pd.DataFrame(self.RAW))
+        self.assertEqual(placed.week.tolist(), [1, 13, 15, 13, 16, 18])
+
+    def test_numeric_season_type_and_older_names(self):
+        raw = pd.DataFrame(self.RAW).rename(columns={"week": "wk", "start_date": "date"})
+        raw["season_type_id"] = raw.pop("season_type").map({"regular": 2, "postseason": 3})
+        self.assertEqual(cfb_data.place_postseason(raw).wk.tolist(), [1, 13, 15, 13, 16, 18])
+
+    def test_missing_season_type_id_does_not_hide_the_others(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "schedule.parquet"
+            pl.DataFrame({
+                "week": [1, 15, 1, 1, 1],
+                "date": ["2026-08-01", "2026-12-01", "2026-12-12", "2026-12-19", "2026-12-20"],
+                "season_type_id": [2, 2, 3, 3, None],
+            }).write_parquet(path)
+            with mock.patch.object(cfb_data, "_season_file", lambda *_: path):
+                placed = cfb_data.load_schedule([2026], lambda raw: raw)
+        self.assertEqual(placed.week.tolist(), [1, 15, 16, 17, 1])
+
+    def test_schedule_without_season_type_is_left_alone(self):
+        raw = pd.DataFrame(self.RAW).drop(columns="season_type")
+        self.assertEqual(cfb_data.place_postseason(raw).week.tolist(), self.RAW["week"])
+
+    def test_plays_take_the_corrected_week(self):
+        schedule = pd.DataFrame({"game_id": [2, 5], "week": [13, 16]})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "plays.parquet"
+            pl.DataFrame({"id": [2, 5, 9], "wk": [13, 1, 4]}).write_parquet(path)
+            with mock.patch.object(cfb_data, "_season_file", lambda *_: path):
+                plays = cfb_data.load_pbp([2025], schedule, lambda raw, _: raw)
+        self.assertEqual(plays.wk.tolist(), [13, 16, 4])
 
 
 if __name__ == "__main__":

@@ -545,7 +545,7 @@ def load_model_data(
     seasons = list(range(first_feature_season - 1, target_season + 1))
 
     schedule = load_schedule(seasons, normalize_schedule)
-    pbp = load_pbp(seasons, lambda raw: normalize_pbp_for_stats(raw, schedule))
+    pbp = load_pbp(seasons, schedule, normalize_pbp_for_stats)
 
     return pbp, schedule
 
@@ -912,6 +912,8 @@ def build_historical_training_rows(
 # =============================================================================
 
 FEATURE_STORE_DIR = Path(__file__).resolve().parent / "data" / "feature_store"
+# Raise this when stored rows would come out differently, so old files are ignored.
+FEATURE_STORE_VERSION = 2
 
 
 def historical_feature_store_path(
@@ -921,7 +923,7 @@ def historical_feature_store_path(
 ) -> Path:
     return FEATURE_STORE_DIR / (
         f"historical_features_{first_training_season}_{target_season}_"
-        f"lb{lookback_games}.parquet"
+        f"lb{lookback_games}_v{FEATURE_STORE_VERSION}.parquet"
     )
 
 

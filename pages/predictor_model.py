@@ -549,7 +549,7 @@ def load_model_data(
     seasons = list(range(first_feature_season - 1, target_season + 1))
 
     schedule = load_schedule(seasons, normalize_schedule)
-    pbp = load_pbp(seasons, lambda raw: normalize_pbp_for_stats(raw, schedule))
+    pbp = load_pbp(seasons, schedule, normalize_pbp_for_stats)
 
     return pbp, schedule
 

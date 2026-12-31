@@ -159,6 +159,46 @@ def _season_file(kind: str, season: int, now: datetime) -> Path | None:
     return data_path
 
 
+def _column(raw: pd.DataFrame, names: tuple[str, ...]) -> str | None:
+    return next((name for name in names if name in raw.columns), None)
+
+
+def place_postseason(raw: pd.DataFrame) -> pd.DataFrame:
+    """Number bowl and playoff weeks after the regular season.
+
+    SportsDataverse labels every bowl Week 1, which put a season's last games
+    before its first ones. Lower-division playoffs already carry the week they
+    are played in and keep it. The others count on from the last regular week,
+    one week for every seven days since the first of them.
+    """
+    week = _column(raw, ("week", "wk"))
+    day = _column(raw, ("start_date", "game_date", "date"))
+    kind = _column(raw, ("season_type", "seasonType", "season_type_id"))
+    if raw.empty or week is None or day is None or kind is None:
+        return raw
+
+    weeks = pd.to_numeric(raw[week], errors="coerce")
+    days = pd.to_datetime(raw[day], utc=True, errors="coerce")
+    # Ids arrive as 2.0 and 3.0 when any are missing.
+    names = raw[kind].astype(str).str.lower()
+    ids = pd.to_numeric(raw[kind], errors="coerce")
+    regular = names.eq("regular") | ids.eq(2)
+    postseason = names.eq("postseason") | ids.eq(3)
+    if not regular.any():
+        return raw
+
+    # Mislabelled: played more than two weeks after that regular week began.
+    began = weeks.map(days[regular].groupby(weeks[regular]).min())
+    late = postseason & (days - began > pd.Timedelta(days=14))
+    if not late.any():
+        return raw
+
+    out = raw.copy()
+    since_first = (days[late] - days[late].min()).dt.days
+    out[week] = weeks.where(~late, weeks[regular].max() + 1 + since_first // 7)
+    return out
+
+
 def _load(kind: str, seasons: list[int], normalize) -> pd.DataFrame:
     now = datetime.now(timezone.utc)
     seasons = [int(season) for season in seasons]
@@ -183,9 +223,23 @@ def _load(kind: str, seasons: list[int], normalize) -> pd.DataFrame:
 
 def load_schedule(seasons: list[int], normalize) -> pd.DataFrame:
     """Schedules for the given seasons, each passed through ``normalize``."""
-    return _load("schedule", seasons, normalize)
+    return _load("schedule", seasons, lambda raw: normalize(place_postseason(raw)))
 
 
-def load_pbp(seasons: list[int], normalize) -> pd.DataFrame:
-    """Play-by-play, limited to PBP_COLUMNS, each season passed through ``normalize``."""
-    return _load("pbp", seasons, normalize)
+def load_pbp(seasons: list[int], schedule: pd.DataFrame, normalize) -> pd.DataFrame:
+    """Play-by-play, limited to PBP_COLUMNS, each season passed through ``normalize``.
+
+    Weeks come from ``schedule`` (from load_schedule), where the postseason is in
+    its real place; the plays carry the same Week 1 label for bowls.
+    """
+    week_of = schedule.set_index("game_id")["week"]
+
+    def with_schedule_weeks(raw: pd.DataFrame) -> pd.DataFrame:
+        game = _column(raw, ("game_id", "id"))
+        week = _column(raw, ("week", "wk"))
+        if game is not None and week is not None:
+            scheduled = pd.to_numeric(raw[game], errors="coerce").map(week_of)
+            raw = raw.assign(**{week: scheduled.fillna(raw[week])})
+        return normalize(raw, schedule)
+
+    return _load("pbp", seasons, with_schedule_weeks)

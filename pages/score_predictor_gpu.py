@@ -553,7 +553,7 @@ def load_model_data(
     seasons = list(range(first_feature_season - 1, target_season + 1))
 
     schedule = load_schedule(seasons, normalize_schedule)
-    pbp = load_pbp(seasons, lambda raw: normalize_pbp_for_stats(raw, schedule))
+    pbp = load_pbp(seasons, schedule, normalize_pbp_for_stats)
 
     return pbp, schedule
 
@@ -922,6 +922,8 @@ def build_historical_training_rows(
 # =============================================================================
 
 FEATURE_STORE_DIR = Path(__file__).resolve().parents[1] / "data" / "feature_store"
+# Raise this when stored rows would come out differently, so old files are ignored.
+FEATURE_STORE_VERSION = 2
 
 
 def historical_feature_store_path(
@@ -932,7 +934,7 @@ def historical_feature_store_path(
     """One growing Parquet store per feature-definition/training window."""
     return FEATURE_STORE_DIR / (
         f"historical_features_{first_training_season}_{target_season}_"
-        f"lb{lookback_games}.parquet"
+        f"lb{lookback_games}_v{FEATURE_STORE_VERSION}.parquet"
     )
 
 
@@ -1344,6 +1346,8 @@ st.caption(
     "statistics, and the held-out errors behind the score probabilities."
 )
 
+# Regular season, then the bowls and playoffs up to late January.
+LAST_WEEK = 22
 active_config = st.session_state.get("_active_model_config", {})
 default_season = int(active_config.get("season", DEFAULT_SEASON))
 default_training_start = int(
@@ -1354,7 +1358,7 @@ default_training_start = int(
 )
 default_lookback = int(active_config.get("lookback_games", LOOKBACK_GAMES))
 default_week = int(active_config.get("week", 1))
-default_week = min(max(default_week, 1), 16)
+default_week = min(max(default_week, 1), LAST_WEEK)
 
 with st.sidebar:
     st.header("Model settings")
@@ -1382,7 +1386,7 @@ with st.sidebar:
         )
         week_input = st.selectbox(
             "Week",
-            options=list(range(1, 17)),
+            options=list(range(1, LAST_WEEK + 1)),
             index=default_week - 1,
         )
 

@@ -527,7 +527,7 @@ def load_rankings_data(
     seasons = [season - 1, season]
 
     schedule = load_schedule(seasons, normalize_schedule)
-    pbp = load_pbp(seasons, lambda raw: normalize_pbp_for_stats(raw, schedule))
+    pbp = load_pbp(seasons, schedule, normalize_pbp_for_stats)
 
     return pbp, schedule
 
