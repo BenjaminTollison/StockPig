@@ -1,31 +1,20 @@
 from __future__ import annotations
 
-import pandas as pd
 import streamlit as st
 
-import nfl_data
 import nfl_model
 import score_outcomes
+from nfl_page import load_games, nfl_week
 from pickem import optimize_plan, recommendation_table
 from pickem_settings import settings_box
+from training_box import training_box
 
 st.set_page_config(layout="wide")
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_games() -> pd.DataFrame:
-    return nfl_data.load_games()
-
-
-@st.cache_data(ttl=3600, show_spinner=False, max_entries=6)
-def make_forecast(season: int, week: int) -> nfl_model.Forecast:
-    return nfl_model.forecast(
-        load_games(), nfl_data.load_plays(nfl_model.seasons_needed(season)), season, week
-    )
-
-
 st.title("NFL Pick'em Planner")
 rules = settings_box("nfl", 18)
+settings = training_box("nfl")
 
 try:
     with st.spinner("Checking the NFL schedule..."):
@@ -70,12 +59,10 @@ if rules.once_only and week > rules.first_week:
     if used and len(used) != expected:
         st.warning(f"By {name(week)} you'd normally have used {expected} teams. You've chosen {len(used)}.")
 
-try:
-    with st.spinner("Working out the plan..."):
-        result = make_forecast(season, week)
-except Exception as error:
-    st.error(f"The predictions could not be made: {error}")
+report = nfl_week(season, week, settings)
+if report is None:
     st.stop()
+result = report.forecast
 
 games = result.games[result.games["week"].isin(weeks)]
 finished = games["home_score"].notna()

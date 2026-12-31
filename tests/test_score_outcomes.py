@@ -99,11 +99,11 @@ class OutcomeTests(unittest.TestCase):
 
 
 class ImportTests(unittest.TestCase):
-    def test_both_cores_import_and_never_touch_pytorch(self):
-        for name in ("predictor_core.py", "predictor_core_gpu.py"):
+    def test_the_core_imports_and_never_touches_pytorch(self):
+        for name in ("predictor_core_gpu.py",):
             self.assertNotIn("torch", (ROOT / name).read_text(), name)
         done = subprocess.run(
-            [sys.executable, "-c", "import predictor_core, predictor_core_gpu"],
+            [sys.executable, "-c", "import predictor_core_gpu"],
             cwd=ROOT, capture_output=True, text=True,
         )
         self.assertEqual(done.returncode, 0, done.stderr)

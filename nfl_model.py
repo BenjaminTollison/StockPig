@@ -20,14 +20,12 @@ import polars as pl
 
 import blood_stats
 import score_outcomes
+from training import NflTraining
 
-# Chosen by walk-forward error on 2023-2025. An earlier, rougher comparison (ridge against
+# These and training.NflTraining's defaults were chosen by walk-forward error on 2023-2025. An earlier, rougher comparison (ridge against
 # random forest, and how many games to look back) also included 2026. Most alternatives
 # were within 0.05 points of each other, so none of these values is critical.
-TRAIN_SEASONS = 3            # earlier seasons each fit learns from, plus the season so far
 TEST_SEASONS = 2             # earlier seasons with held-out predictions, plus the season so far
-HISTORY_GAMES = 24           # most games behind a team's recent form
-HALF_LIFE_GAMES = 6.0        # a game counts half as much as one this many games later
 MIN_HISTORY_GAMES = 4
 RIDGE_PENALTY = 300.0
 RATING_PENALTY = 4.0
@@ -88,6 +86,7 @@ class Errors:
 class Forecast:
     season: int
     week: int
+    settings: NflTraining
     # One row per game from the chosen week on.
     games: pd.DataFrame
     # Held-out errors behind the win chances and score ranges.
@@ -104,9 +103,9 @@ class Forecast:
     seconds: dict[str, float] = field(default_factory=dict)
 
 
-def seasons_needed(season: int) -> list[int]:
+def seasons_needed(season: int, settings: NflTraining = NflTraining()) -> list[int]:
     """Test seasons, the seasons their models learn from, and one for early form."""
-    return list(range(int(season) - TEST_SEASONS - TRAIN_SEASONS - 1, int(season) + 1))
+    return list(range(int(season) - TEST_SEASONS - settings.train_seasons - 1, int(season) + 1))
 
 
 def default_week(games: pd.DataFrame, season: int) -> int:
@@ -168,9 +167,11 @@ def _order(season, week):
     return season * LAST_WEEK + week
 
 
-def team_games(games: pd.DataFrame, sums: pd.DataFrame, season: int, week: int) -> pd.DataFrame:
+def team_games(
+    games: pd.DataFrame, sums: pd.DataFrame, season: int, week: int, settings: NflTraining = NflTraining()
+) -> pd.DataFrame:
     """Two rows per game, home then away. Results from the chosen week on are blank."""
-    games = games[games["season"].between(seasons_needed(season)[0], int(season))]
+    games = games[games["season"].between(seasons_needed(season, settings)[0], int(season))]
     games = games.assign(
         home_team=games["home_team"].replace(MOVED),
         away_team=games["away_team"].replace(MOVED),
@@ -239,14 +240,14 @@ def _past_average(team, known, played, weights, minimum: int) -> np.ndarray:
     return out
 
 
-def recent_form(rows: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+def recent_form(rows: pd.DataFrame, settings: NflTraining = NflTraining()) -> tuple[np.ndarray, np.ndarray]:
     """Each row's own offence and own defence before that game, newest games counting most."""
     columns = [side + name for side in ("o_", "d_") for name in SUMS] + ["points", "allowed"]
     average = (blood_stats.form if blood_stats.available() else _past_average)(
         np.unique(rows["team"].to_numpy(str), return_inverse=True)[1],
         rows[["points", "o_plays", "d_plays"]].notna().all(axis=1).to_numpy(),
         rows[columns].to_numpy(float),
-        0.5 ** (np.arange(HISTORY_GAMES) / HALF_LIFE_GAMES),
+        0.5 ** (np.arange(settings.history_games) / settings.half_life_games),
         MIN_HISTORY_GAMES,
     )
     mine, theirs = average[:, :len(SUMS)], average[:, len(SUMS):2 * len(SUMS)]
@@ -308,9 +309,11 @@ def scoring_ratings(rows: pd.DataFrame, target: int) -> tuple[np.ndarray, pd.Dat
     return ratings, table
 
 
-def build_inputs(rows: pd.DataFrame, target: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+def build_inputs(
+    rows: pd.DataFrame, target: int, settings: NflTraining = NflTraining()
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The model's inputs for every row, and each team's own numbers entering the target week."""
-    offence, defence = recent_form(rows)
+    offence, defence = recent_form(rows, settings)
     ratings, table = scoring_ratings(rows, target)
     # Rows alternate home, away: the opponent's row is the neighbour.
     neighbour = np.arange(len(rows)) ^ 1
@@ -350,11 +353,13 @@ class Ridge:
         return np.maximum(self.average + ((x - self.mean) / self.scale) @ self.weights, 0.0)
 
 
-def _learn_from(rows: pd.DataFrame, usable: np.ndarray, season: int, order: int) -> np.ndarray:
-    return usable & (rows["order"] < order).to_numpy() & (rows["season"] >= season - TRAIN_SEASONS).to_numpy()
+def _learn_from(rows: pd.DataFrame, usable: np.ndarray, season: int, order: int, seasons: int) -> np.ndarray:
+    return usable & (rows["order"] < order).to_numpy() & (rows["season"] >= season - seasons).to_numpy()
 
 
-def walk_forward(rows: pd.DataFrame, x: np.ndarray, season: int) -> tuple[np.ndarray, np.ndarray]:
+def walk_forward(
+    rows: pd.DataFrame, x: np.ndarray, season: int, seasons: int = NflTraining().train_seasons
+) -> tuple[np.ndarray, np.ndarray]:
     """Predict every past week from only the weeks before it; also the plain average."""
     points = rows["points"].to_numpy(float)
     ready = ~np.isnan(x).any(axis=1)
@@ -363,7 +368,7 @@ def walk_forward(rows: pd.DataFrame, x: np.ndarray, season: int) -> tuple[np.nda
     average = np.full(len(rows), np.nan)
     tested = usable & (rows["season"] >= season - TEST_SEASONS).to_numpy()
     for (year, _), indexes in rows[tested].groupby(["season", "week"]).groups.items():
-        past = _learn_from(rows, usable, year, rows["order"][indexes[0]])
+        past = _learn_from(rows, usable, year, rows["order"][indexes[0]], seasons)
         predicted[indexes] = Ridge.fit(x[past], points[past]).predict(x[indexes])
         average[indexes] = points[past].mean()
     return predicted, average
@@ -464,87 +469,144 @@ def _wide(rows: pd.DataFrame, **columns: np.ndarray) -> pd.DataFrame:
     return out
 
 
-def forecast(games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int) -> Forecast:
-    """Predict every listed game from ``week`` to the end of ``season``."""
-    season, week = int(season), int(week)
-    target = _order(season, week)
-    seconds: dict[str, float] = {}
+@dataclass
+class Prepared:
+    """A week's games and inputs, before any model is involved."""
+
+    season: int
+    week: int
+    settings: NflTraining
+    games: pd.DataFrame
+    # Two rows per game, and the model's inputs for each.
+    rows: pd.DataFrame
+    x: np.ndarray
+    team_stats: pd.DataFrame
+    seconds: dict[str, float]
+
+    @property
+    def target(self) -> int:
+        return _order(self.season, self.week)
+
+    def results(self) -> pd.DataFrame:
+        """Final scores from before the week: game_id, season, week, home, away."""
+        home, away = self.rows.iloc[0::2], self.rows.iloc[1::2]
+        out = home[["game_id", "season", "week"]].reset_index(drop=True)
+        out["home"], out["away"] = home["points"].to_numpy(), away["points"].to_numpy()
+        return out.dropna().reset_index(drop=True)
+
+
+@dataclass
+class Trained:
+    """Everything learned from past games: what the Train button saves."""
+
+    model: Ridge
+    # One row per held-out game.
+    tested: pd.DataFrame
+    accuracy: pd.DataFrame
+    calibration: pd.DataFrame
+    range_held: float
+    facts: dict
+    seconds: dict[str, float]
+
+
+def prepare(
+    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining = NflTraining()
+) -> Prepared:
+    start = time.perf_counter()
+    rows = team_games(games, game_sums(plays), int(season), int(week), settings)
+    added = time.perf_counter()
+    inputs, team_stats = build_inputs(rows, _order(int(season), int(week)), settings)
+    done = time.perf_counter()
+    return Prepared(
+        int(season), int(week), settings, games, rows, inputs.to_numpy(float), team_stats,
+        {"Add up plays by game": added - start, "Team form and ratings": done - added},
+    )
+
+
+def train(prepared: Prepared) -> Trained:
+    """Fit the model and test it on every past week. Uses only games before the prepared week."""
     clock = time.perf_counter()
-
-    def lap(name: str) -> None:
-        nonlocal clock
-        now = time.perf_counter()
-        seconds[name] = now - clock
-        clock = now
-
-    sums = game_sums(plays)
-    rows = team_games(games, sums, season, week)
-    lap("Add up plays by game")
-    inputs, team_stats = build_inputs(rows, target)
-    x = inputs.to_numpy(float)
-    lap("Team form and ratings")
-
+    rows, x, season, week = prepared.rows, prepared.x, prepared.season, prepared.week
+    seasons = prepared.settings.train_seasons
     points = rows["points"].to_numpy(float)
     usable = ~np.isnan(x).any(axis=1) & ~np.isnan(points)
-    learn = _learn_from(rows, usable, season, target)
+    learn = _learn_from(rows, usable, season, prepared.target, seasons)
     if learn.sum() < 200:
         raise ValueError(f"There isn't enough NFL history before {season} {week_name(season, week)}.")
     model = Ridge.fit(x[learn], points[learn])
-    lap("Fit the model")
-    predicted, average = walk_forward(rows, x, season)
-    lap("Refit for every past week")
+    fitted = time.perf_counter()
+    predicted, average = walk_forward(rows, x, season, seasons)
 
-    details = games.set_index("game_id")
-    past = _wide(rows, expected=predicted, average=average).dropna().reset_index(drop=True)
-    about = details.loc[past["game_id"]]
-    past["home_score"] = about["home_score"].to_numpy(float)
-    past["away_score"] = about["away_score"].to_numpy(float)
-    spread, total = about["spread_line"].to_numpy(float), about["total_line"].to_numpy(float)
+    past = _wide(rows, expected=predicted, average=average, points=points).dropna().reset_index(drop=True)
+    past = past.rename(columns={"points_home": "home_score", "points_away": "away_score"})
+    lines = prepared.games.set_index("game_id").loc[past["game_id"]]
+    spread, total = lines["spread_line"].to_numpy(float), lines["total_line"].to_numpy(float)
     past["line_home"], past["line_away"] = (total + spread) / 2, (total - spread) / 2
     past["home_residual"] = past["home_score"] - past["expected_home"]
     past["away_residual"] = past["away_score"] - past["expected_away"]
-    errors = Errors(past)
     if len(past) < score_outcomes.MIN_PAIRED_GAMES:
         raise ValueError(f"There aren't enough tested games before {season} {week_name(season, week)}.")
+    refitted = time.perf_counter()
+    calibration, held = _reliability(past)
+    learned = rows.loc[learn, ["season", "week"]]
+    facts = {
+        "scores": int(learn.sum()),
+        "from": learned.iloc[0].tolist(),
+        "to": learned.iloc[-1].tolist(),
+        "average_points": model.average,
+    }
+    return Trained(model, past, _accuracy(past), calibration, held, facts, {
+        "Fit the model": fitted - clock,
+        "Refit for every past week": refitted - fitted,
+        "Check past win chances": time.perf_counter() - refitted,
+    })
 
-    ahead = (rows["order"] >= target).to_numpy() & ~np.isnan(x).any(axis=1)
+
+def predict(prepared: Prepared, trained: Trained) -> Forecast:
+    """Every listed game from the prepared week to the end of its season."""
+    clock = time.perf_counter()
+    rows, x, past = prepared.rows, prepared.x, trained.tested
+    ahead = (rows["order"] >= prepared.target).to_numpy() & ~np.isnan(x).any(axis=1)
     ahead &= ahead[np.arange(len(rows)) ^ 1]
-    coming = _wide(rows[ahead], expected=model.predict(x[ahead]))
-    about = details.loc[coming["game_id"]]
+    coming = _wide(rows[ahead], expected=trained.model.predict(x[ahead]))
+    about = prepared.games.set_index("game_id").loc[coming["game_id"]]
     for name in ("gameday", "gametime", "location", "stadium", "home_score", "away_score", "spread_line", "total_line"):
         coming[name] = about[name].to_numpy()
     # Equal scores go to overtime, which almost always settles it: they are split.
     coming[["home_win", "away_win", "home_low", "home_high", "away_low", "away_high"]] = (
         _chances(coming, past, np.full(len(coming), len(past)))
     )
-    lap("Win chances and score ranges")
-    calibration, held = _reliability(past)
-    lap("Check past win chances")
-
     return Forecast(
-        season=season,
-        week=week,
+        season=prepared.season,
+        week=prepared.week,
+        settings=prepared.settings,
         games=coming,
-        errors=errors,
+        errors=Errors(past),
         tested=past,
-        accuracy=_accuracy(past),
-        calibration=calibration,
-        range_held=held,
-        team_stats=team_stats,
+        accuracy=trained.accuracy,
+        calibration=trained.calibration,
+        range_held=trained.range_held,
+        team_stats=prepared.team_stats,
         effects=pd.DataFrame({
             "Input": list(FEATURES.values()),
-            "Points per typical change": model.weights,
-            "Average": model.mean,
-            "Typical change": model.scale,
+            "Points per typical change": trained.model.weights,
+            "Average": trained.model.mean,
+            "Typical change": trained.model.scale,
         }),
-        training={
-            "scores": int(learn.sum()),
-            "from": rows.loc[learn, ["season", "week"]].iloc[0].tolist(),
-            "to": rows.loc[learn, ["season", "week"]].iloc[-1].tolist(),
-            "average_points": model.average,
+        training=trained.facts,
+        seconds={
+            **prepared.seconds, **{name + " (when trained)": value for name, value in trained.seconds.items()},
+            "Win chances and score ranges": time.perf_counter() - clock,
         },
-        seconds=seconds,
     )
+
+
+def forecast(
+    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining = NflTraining()
+) -> Forecast:
+    """Train and predict in one go, saving nothing."""
+    prepared = prepare(games, plays, season, week, settings)
+    return predict(prepared, train(prepared))
 
 
 def pick_chances(games: pd.DataFrame) -> pd.DataFrame:

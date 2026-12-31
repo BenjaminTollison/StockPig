@@ -9,22 +9,13 @@ import nfl_data
 import blood_stats
 import nfl_model
 import score_outcomes
+from nfl_page import load_games, nfl_week
+from training_box import training_box
 
 HOME_COLOR, AWAY_COLOR = "#257de0", "#f47230"
 
 
 st.set_page_config(layout="wide")
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_games() -> pd.DataFrame:
-    return nfl_data.load_games()
-
-
-@st.cache_data(ttl=3600, show_spinner=False, max_entries=6)
-def make_forecast(season: int, week: int) -> tuple[nfl_model.Forecast, dict]:
-    plays = nfl_data.load_plays(nfl_model.seasons_needed(season))
-    return nfl_model.forecast(load_games(), plays, season, week), nfl_data.published()
 
 
 def full_table(data: pd.DataFrame, **columns) -> None:
@@ -33,6 +24,10 @@ def full_table(data: pd.DataFrame, **columns) -> None:
         data, hide_index=True, width="stretch", height=35 * (len(data) + 1) + 3,
         column_config={name: st.column_config.NumberColumn(format=form) for name, form in columns.items()},
     )
+
+
+def kickoff_text(game) -> str:
+    return f"{pd.Timestamp(game.gameday):%a %b %-d} {game.gametime or ''}".strip()
 
 
 def line_text(game) -> str:
@@ -49,7 +44,7 @@ def predictions_table(games: pd.DataFrame) -> pd.DataFrame:
     for game in games.itertuples():
         home_favoured = game.home_win >= game.away_win
         row = {
-            "Kickoff (ET)": f"{pd.Timestamp(game.gameday):%a %b %-d} {game.gametime or ''}".strip(),
+            "Kickoff (ET)": kickoff_text(game),
             "Game": f"{game.away} {'vs' if game.location == 'Neutral' else '@'} {game.home}",
             "Predicted score": f"{game.away} {game.expected_away:.1f}, {game.home} {game.expected_home:.1f}",
             "Likely winner": game.home if home_favoured else game.away,
@@ -128,6 +123,7 @@ def error_chart(errors) -> alt.Chart:
 # =============================================================================
 
 st.title("NFL Scores")
+settings = training_box("nfl")
 
 try:
     with st.spinner("Checking the NFL schedule..."):
@@ -145,12 +141,27 @@ week = int(week_column.selectbox(
     "Week", weeks, index=weeks.index(current), format_func=lambda number: nfl_model.week_name(season, number), key=f"nfl_week_{season}"
 ))
 
-try:
-    with st.spinner("Working out the predictions..."):
-        result, published = make_forecast(season, week)
-except Exception as error:
-    st.error(f"The predictions could not be made: {error}")
+report = nfl_week(season, week, settings)
+if report is None:
+    listed = all_games[(all_games["season"] == season) & (all_games["week"] == week)]
+    listed = listed.rename(columns={"home_team": "home", "away_team": "away"}).sort_values(["gameday", "gametime"])
+    full_table(pd.DataFrame([
+        {
+            "Kickoff (ET)": kickoff_text(game),
+            "Game": f"{game.away} {'vs' if game.location == 'Neutral' else '@'} {game.home}",
+            "Betting line": line_text(game),
+            "Final": (
+                f"{game.away} {game.away_score:.0f}, {game.home} {game.home_score:.0f}"
+                if pd.notna(game.home_score) else ""
+            ),
+        }
+        for game in listed.itertuples()
+    ]))
     st.stop()
+result = report.forecast
+# How the model was trained, which can differ from the settings saved since.
+settings = result.settings
+published = nfl_data.published()
 
 games = result.games[result.games["week"] == week].sort_values(["gameday", "gametime", "game_id"])
 if games.empty:
@@ -200,10 +211,10 @@ st.markdown("Each team's expected points come from a ridge regression on $k = 17
 st.latex(r"\hat{y} = \max\!\Big(0,\; \bar{y} + \sum_{j=1}^{k} \beta_j\,\frac{x_j - \mu_j}{\sigma_j}\Big),"
          r"\qquad \beta = (Z^{\top}Z + \lambda I)^{-1} Z^{\top}(y - \bar{y}),\quad \lambda = %g" % nfl_model.RIDGE_PENALTY)
 st.markdown(
-    f"Team form uses each team's last {nfl_model.HISTORY_GAMES} games at most. "
-    f"A game counts half as much as one played {nfl_model.HALF_LIFE_GAMES:g} games later:"
+    f"Team form uses each team's last {settings.history_games} games at most. "
+    f"A game counts half as much as one played {settings.half_life_games:g} games later:"
 )
-st.latex(r"w_g = 2^{-g/%g}, \qquad g = 0, 1, 2, \dots \text{ games ago}" % nfl_model.HALF_LIFE_GAMES)
+st.latex(r"w_g = 2^{-g/%g}, \qquad g = 0, 1, 2, \dots \text{ games ago}" % settings.half_life_games)
 st.markdown(
     "Win chances use every held-out error pair $(e^h_i, e^a_i)$ from past games, "
     "with equal scores split between the teams:"

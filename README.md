@@ -167,13 +167,18 @@ StockPig/
 └── uv.lock
 ```
 
-Generated historical feature data is stored locally under:
+## Training
 
-```text
-data/feature_store/
-```
+Each league has its own training settings, in a box on every page of its tab. College: how
+many games to look back and the first season to learn from. NFL: how many games to look
+back, how fast old games fade and how many earlier seasons to learn from. Settings are kept
+in `data/settings/`.
 
-This allows later runs to reuse previously built features instead of recalculating the full historical dataset.
+**Nothing trains until you press Train.** The trained model, its held-out errors and its
+accuracy are saved in `data/models/` (the last 12 per league) and used by every page, also
+after a restart. A page says when its model was trained and what has changed since: new
+results, corrected scores or different settings. A model is never used for a week whose
+results it has already seen, so an earlier week needs its own.
 
 ## Tests
 
@@ -183,14 +188,16 @@ uv run python -m unittest discover tests
 
 ## Data
 
-StockPig uses college football data provided through **SportsDataverse**. Only the
-columns it needs are downloaded, and each season is kept under
-`data/sportsdataverse/`. Finished seasons are not downloaded again; the current season
-is refreshed when the published file changes.
+College football data comes from **SportsDataverse** and NFL data from **nflverse**. Only
+the columns StockPig needs are kept, under `data/sportsdataverse/` and `data/nflverse/`.
 
-If SportsDataverse corrects games you have already used, stop the app, delete
-`data/sportsdataverse/` and `data/feature_store/`, and start it again. Both are rebuilt
-on the next report; the second holds features calculated from the old numbers.
+While a page is open, new data loads by itself. Each file's server is asked at most once
+every five minutes whether the file has changed, however many pages are open, and less often
+after it refuses. A file is downloaded only when it has changed, and finished seasons aren't
+checked again. Offline, the copies on disk are used.
+
+If a finished season is corrected, stop the app, delete that league's data folder and start
+it again. The page then says how many scores were corrected since you trained.
 
 Model outputs are analytical estimates, not sportsbook odds or guarantees of game outcomes.
 

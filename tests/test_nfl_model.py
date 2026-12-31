@@ -114,8 +114,8 @@ class ForecastTests(unittest.TestCase):
         rows = nfl_model.team_games(self.games, nfl_model.game_sums(self.plays), SEASON, 9)
         offence, defence = nfl_model.recent_form(rows)
         row = rows.index[(rows["season"] == SEASON) & (rows["week"] == 9)][0]
-        past = rows[(rows["team"] == rows["team"][row]) & (rows.index < row)].tail(nfl_model.HISTORY_GAMES)
-        weights = 0.5 ** (np.arange(len(past))[::-1] / nfl_model.HALF_LIFE_GAMES)
+        past = rows[(rows["team"] == rows["team"][row]) & (rows.index < row)].tail(nfl_model.NflTraining().history_games)
+        weights = 0.5 ** (np.arange(len(past))[::-1] / nfl_model.NflTraining().half_life_games)
         form = dict(zip(nfl_model.OFFENCE + nfl_model.DEFENCE, [*offence[row], *defence[row]]))
         self.assertAlmostEqual(form["off_epa"], (weights @ past["o_epa"]) / (weights @ past["o_plays"]))
         self.assertAlmostEqual(form["off_points"], np.average(past["points"], weights=weights))

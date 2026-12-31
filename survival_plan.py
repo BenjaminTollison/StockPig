@@ -74,16 +74,13 @@ def _quality_percentile(series: pd.Series, direction: str) -> pd.Series:
 
 
 def build_sec_rankings(
-    pbp: pd.DataFrame,
+    context,
     season: int,
     week: int,
     lookback_games: int,
-    progress_callback=None,
 ) -> pd.DataFrame:
     """Reproduce the SEC ranking methodology without executing sec_ranking.py UI."""
-    context = predictor.make_feature_context(pbp)
     rows: list[dict] = []
-    total = len(SEC_TEAMS)
 
     for index, (team_id, (team_name, abbreviation)) in enumerate(
         SEC_TEAMS.items(),
@@ -114,11 +111,6 @@ def build_sec_rankings(
             }
         )
 
-        if progress_callback is not None:
-            progress_callback(
-                int(100 * index / total),
-                f"Ranking {team_name}: {index}/{total} SEC teams",
-            )
 
     ranked = pd.DataFrame(rows)
 
@@ -193,6 +185,7 @@ GAME_COLUMNS = [
     "away_id",
     "home_team",
     "away_team",
+    "completed",
     "expected_home",
     "expected_away",
 ]
@@ -203,30 +196,22 @@ def _team_name(team_id: int, published_name) -> str:
 
 
 def predict_remaining_games(
-    pbp: pd.DataFrame,
+    context,
     schedule: pd.DataFrame,
     model,
     season: int,
     planning_start_week: int,
     last_week: int,
     lookback_games: int,
-    include_completed_games: bool = False,
-    progress_callback=None,
 ) -> pd.DataFrame:
     """Expected scores for every SEC game from the planning week to the last week."""
-    context = predictor.make_feature_context(pbp)
     records: list[dict] = []
     feature_rows: list[dict] = []
 
-    weeks = [*range(int(planning_start_week), int(last_week) + 1)]
-
-    for week_number, week in enumerate(weeks, start=1):
+    for week in range(int(planning_start_week), int(last_week) + 1):
         games = predictor.get_sec_week_games(schedule, int(season), int(week))
 
         for game in games.itertuples(index=False):
-            if bool(game.completed) and not include_completed_games:
-                continue
-
             home_id = int(game.home_id)
             away_id = int(game.away_id)
 
@@ -256,20 +241,12 @@ def predict_remaining_games(
                     "away_id": away_id,
                     "home_team": _team_name(home_id, game.home_team),
                     "away_team": _team_name(away_id, game.away_team),
+                    "completed": bool(game.completed),
                 }
-            )
-
-        if progress_callback is not None:
-            progress_callback(
-                int(45 * week_number / len(weeks)),
-                f"Building future matchup features: Week {week}",
             )
 
     if not records:
         return pd.DataFrame(columns=GAME_COLUMNS)
-
-    if progress_callback is not None:
-        progress_callback(50, f"Predicting {len(records):,} future games...")
 
     X = pd.DataFrame(feature_rows, columns=predictor.FEATURE_COLUMNS)
     predicted = np.maximum(model.predict(X).astype(float), 0.0).reshape(-1, 2)
@@ -343,37 +320,6 @@ def win_probability_table(games: pd.DataFrame, bundle) -> pd.DataFrame:
         )
         .reset_index(drop=True)
     )
-
-
-def build_weekly_win_probabilities(
-    pbp: pd.DataFrame,
-    schedule: pd.DataFrame,
-    bundle: predictor.ModelBundle,
-    season: int,
-    planning_start_week: int,
-    last_week: int,
-    lookback_games: int,
-    include_completed_games: bool = False,
-    progress_callback=None,
-) -> pd.DataFrame:
-    """Freeze team information at the planning week and score every week to the last."""
-    games = predict_remaining_games(
-        pbp=pbp,
-        schedule=schedule,
-        model=bundle.model,
-        season=season,
-        planning_start_week=planning_start_week,
-        last_week=last_week,
-        lookback_games=lookback_games,
-        include_completed_games=include_completed_games,
-        progress_callback=progress_callback,
-    )
-    if progress_callback is not None:
-        progress_callback(65, f"Calculating win probabilities for {len(games):,} games...")
-    probabilities = win_probability_table(games, bundle)
-    if progress_callback is not None:
-        progress_callback(100, "Future SEC probabilities complete.")
-    return probabilities
 
 
 def score_prediction_table(

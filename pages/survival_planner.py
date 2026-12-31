@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import gc
 import html
 import math
 
@@ -10,33 +9,18 @@ import streamlit as st
 
 import predictor_core_gpu as predictor
 import score_outcomes
-from cfb_data import load_schedule
+from college_page import college_week, load_schedule_only, rankings, show_probabilities, untrained_week
 from pickem import optimize_plan, recommendation_table
 from pickem_settings import settings_box
 from survival_plan import (
-    DEFAULT_LOOKBACK_GAMES,
     SEC_TEAMS,
     TEAM_NAME_TO_ID,
-    TRAIN_START_SEASON,
     build_recommended_pick_score_charts,
-    build_sec_rankings,
-    build_weekly_win_probabilities,
     score_prediction_table,
+    win_probability_table,
 )
+from training_box import training_box
 
-
-# =============================================================================
-# Lightweight setup helpers
-# =============================================================================
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_schedule_only(season: int) -> pd.DataFrame:
-    return load_schedule([int(season)], predictor.normalize_schedule)
-
-
-# =============================================================================
-# Recommended-pick score charts
-# =============================================================================
 
 def _score_distribution_svg(chart: dict) -> str:
     """Render winner (blue) and loser (red) on one print-safe SVG chart."""
@@ -241,6 +225,7 @@ def build_print_report(
     goal_survival: float,
     validation_metrics: dict[str, float],
     precision_note: str,
+    training_line: str,
 ) -> str:
     used_text = (
         ", ".join(html.escape(name) for name in already_used_names)
@@ -361,7 +346,7 @@ def build_print_report(
 </head>
 <body>
 <h1>SEC Pick'em Survival Report</h1>
-<p class="muted">Generated {generated}</p>
+<p class="muted">Generated {generated}. {html.escape(training_line)}</p>
 
 <p>
 <strong>Season:</strong> {int(season)} &nbsp;|&nbsp;
@@ -424,12 +409,13 @@ are treated as independent when multiplying survival probabilities.
 
 st.title("🛡️ SEC Pick'em Survival Planner")
 st.caption(
-    "One run produces the current SEC ranking, the planning-week score "
+    "The current SEC ranking, the planning-week score "
     "predictor, a full-season survival plan, a goal-week survival plan, and a "
     "print-friendly downloadable report."
 )
 
 rules = settings_box("college", 16)
+settings = training_box("college")
 
 season = st.number_input(
     "Season",
@@ -548,13 +534,6 @@ already_used_ids = {
     for name in already_used_names
 }
 
-lookback_games = st.slider(
-    "Recent games used for rankings/model features",
-    min_value=3,
-    max_value=15,
-    value=DEFAULT_LOOKBACK_GAMES,
-)
-
 if rules.once_only and len(already_used_ids) != expected_previous_picks:
     if replay_mode:
         st.warning(
@@ -602,426 +581,195 @@ if rules.once_only and remaining_teams < season_slots:
     )
     st.stop()
 
-# Older versions of this page retained the trained RandomForest bundle and
-# historical feature DataFrame in Streamlit session state. Drop those objects
-# once when this version is loaded; persistent features now live on disk.
-legacy_survival_result = st.session_state.get("_survival_report_result")
-if isinstance(legacy_survival_result, dict) and "bundle" in legacy_survival_result:
-    st.session_state.pop("_survival_report_result", None)
+made = college_week(int(season), int(planning_start_week), settings)
+if made is None:
+    untrained_week(int(season), int(planning_start_week), settings)
+    st.stop()
+current_rankings = rankings(int(season), int(planning_start_week), settings)
+bundle = made.bundle
+games = made.games[made.games["week"] <= rules.last_week]
+if not replay_mode:
+    games = games[~games["completed"]]
+probabilities = win_probability_table(games, bundle)
 
-legacy_model_cache = st.session_state.pop("_pickem_model_cache", None)
-legacy_historical_cache = st.session_state.pop("_pickem_historical_cache", None)
-if legacy_model_cache is not None:
-    del legacy_model_cache
-if legacy_historical_cache is not None:
-    del legacy_historical_cache
-gc.collect()
+try:
+    overall_survival, overall_plan = optimize_plan(
+        probabilities, rules, int(planning_start_week), rules.last_week, already_used_ids,
+    )
+    goal_survival, goal_plan = optimize_plan(
+        probabilities, rules, int(planning_start_week), int(goal_week), already_used_ids,
+    )
+except ValueError as exc:
+    st.error(str(exc))
+    st.stop()
 
-
-run_key = (
-    int(season),
-    int(planning_start_week),
-    int(goal_week),
-    int(lookback_games),
-    tuple(sorted(already_used_ids)),
-    rules,
+metrics = {
+    "mae": bundle.mae,
+    "rmse": bundle.rmse,
+    "r2": bundle.r2,
+    "validation_rows": bundle.validation_rows,
+}
+precision_note = score_outcomes.precision_note(bundle.paired_residuals, bundle.all_residuals)
+overall_recommendations = recommendation_table(overall_plan, probabilities)
+goal_recommendations = recommendation_table(goal_plan, probabilities)
+score_predictions = score_prediction_table(probabilities, int(planning_start_week))
+score_charts = build_recommended_pick_score_charts(
+    probabilities=probabilities,
+    plan=overall_plan,
+    bundle=bundle,
+    planning_start_week=int(planning_start_week),
+)
+report_html = build_print_report(
+    season=int(season),
+    planning_start_week=int(planning_start_week),
+    goal_week=int(goal_week),
+    last_week=rules.last_week,
+    lookback_games=settings.lookback_games,
+    already_used_names=list(already_used_names),
+    rankings=current_rankings,
+    score_predictions=score_predictions,
+    overall_recommendations=overall_recommendations,
+    goal_recommendations=goal_recommendations,
+    recommended_score_charts=score_charts,
+    overall_survival=overall_survival,
+    goal_survival=goal_survival,
+    validation_metrics=metrics,
+    precision_note=precision_note,
+    training_line=" ".join([made.record.line("college") + ".", *made.changes]),
 )
 
-execute = st.button(
-    "Run training & build survival report",
-    type="primary",
+st.divider()
+
+m1, m2, m3, m4 = st.columns(4)
+m1.metric(
+    "Season survival",
+    f'{100 * overall_survival:.2f}%',
+)
+m2.metric(
+    f"Survive through Week {int(goal_week)}",
+    f'{100 * goal_survival:.2f}%',
+)
+m3.metric("Validation MAE", f"{metrics['mae']:.2f} pts")
+m4.metric(
+    "Training rows",
+    f'{made.record.rows:,}',
+)
+st.subheader(
+    f"1. Current SEC ranking entering Week {int(planning_start_week)}"
+)
+st.dataframe(
+    current_rankings,
+    hide_index=True,
     use_container_width=True,
 )
 
-if execute:
-    st.session_state["_survival_active_key"] = run_key
+st.subheader("2. Best overall survival plan")
+st.caption(
+    f"Optimized jointly from Week {int(planning_start_week)} through Week {rules.last_week}."
+)
+st.dataframe(
+    overall_recommendations,
+    hide_index=True,
+    use_container_width=True,
+)
 
-    with st.spinner("Loading SportsDataverse play-by-play and schedule..."):
-        pbp, schedule = predictor.load_model_data(
-            TRAIN_START_SEASON,
-            int(season),
-        )
+st.subheader(
+    f"3. Best choices to make it through goal Week {int(goal_week)}"
+)
+st.caption(
+    "This horizon can use strong teams more aggressively because it does "
+    "not reserve them for weeks after the selected goal."
+)
+st.dataframe(
+    goal_recommendations,
+    hide_index=True,
+    use_container_width=True,
+)
 
-    data_progress = st.progress(
-        0,
-        text="Historical features: preparing...",
-    )
-
-    def update_data_progress(value: int, message: str) -> None:
-        data_progress.progress(
-            min(max(int(value), 0), 100),
-            text=message,
-        )
-
-    training_rows, feature_store_path, appended_feature_rows = (
-        predictor.load_incremental_historical_features(
-            first_training_season=TRAIN_START_SEASON,
-            target_season=int(season),
-            target_week=int(planning_start_week),
-            lookback_games=int(lookback_games),
-            progress_callback=update_data_progress,
-        )
-    )
-
-    data_progress.progress(
-        100,
-        text=(
-            f"Historical features ready • {len(training_rows):,} rows • "
-            f"{appended_feature_rows:,} new rows persisted"
-        ),
-    )
-    st.caption(f"Persistent feature store: `{feature_store_path}`")
-
-    model_progress = st.progress(
-        0,
-        text="Model training/validation: preparing...",
-    )
-
-    def update_model_progress(value: int, message: str) -> None:
-        model_progress.progress(
-            min(max(int(value), 0), 100),
-            text=message,
-        )
-
-    # Train only for this explicit report request. The trained forest is not
-    # retained in session_state after probabilities/report outputs are built.
-    bundle = predictor.train_and_validate_model(
-        training_rows,
-        progress_callback=update_model_progress,
-    )
-
-    model_progress.progress(
-        100,
-        text=(
-            f"Model ready • MAE {bundle.mae:.2f} pts • "
-            "forest will be released after report generation"
-        ),
-    )
-
-    validation_metrics = {
-        "mae": float(bundle.mae),
-        "rmse": float(bundle.rmse),
-        "r2": float(bundle.r2),
-        "validation_rows": int(bundle.validation_rows),
-    }
-    precision_note = score_outcomes.precision_note(
-        bundle.paired_residuals,
-        bundle.all_residuals,
-    )
-    training_rows_count = int(len(training_rows))
-
-    ranking_progress = st.progress(
-        0,
-        text="Calculating current SEC rankings...",
-    )
-
-    def update_ranking_progress(value: int, message: str) -> None:
-        ranking_progress.progress(
-            min(max(int(value), 0), 100),
-            text=message,
-        )
-
-    rankings = build_sec_rankings(
-        pbp=pbp,
-        season=int(season),
-        week=int(planning_start_week),
-        lookback_games=int(lookback_games),
-        progress_callback=update_ranking_progress,
-    )
-    ranking_progress.progress(100, text="SEC rankings complete.")
-
-    probability_progress = st.progress(
-        0,
-        text="Calculating future SEC win probabilities...",
-    )
-
-    def update_probability_progress(value: int, message: str) -> None:
-        probability_progress.progress(
-            min(max(int(value), 0), 100),
-            text=message,
-        )
-
-    probabilities = build_weekly_win_probabilities(
-        pbp=pbp,
-        schedule=schedule,
-        bundle=bundle,
-        season=int(season),
-        planning_start_week=int(planning_start_week),
-        last_week=rules.last_week,
-        lookback_games=int(lookback_games),
-        include_completed_games=bool(replay_mode),
-        progress_callback=update_probability_progress,
-    )
-
-    try:
-        overall_survival, overall_plan = optimize_plan(
-            probabilities=probabilities,
-            rules=rules,
-            start_week=int(planning_start_week),
-            end_week=rules.last_week,
-            used_team_ids=already_used_ids,
-        )
-        goal_survival, goal_plan = optimize_plan(
-            probabilities=probabilities,
-            rules=rules,
-            start_week=int(planning_start_week),
-            end_week=int(goal_week),
-            used_team_ids=already_used_ids,
-        )
-    except ValueError as exc:
-        st.session_state.pop("_survival_report_result", None)
-        st.error(str(exc))
-    else:
-        overall_recommendations = recommendation_table(
-            overall_plan,
-            probabilities,
-        )
-        goal_recommendations = recommendation_table(
-            goal_plan,
-            probabilities,
-        )
-        score_predictions = score_prediction_table(
-            probabilities,
-            int(planning_start_week),
-        )
-        recommended_score_charts = build_recommended_pick_score_charts(
-            probabilities=probabilities,
-            plan=overall_plan,
-            bundle=bundle,
-            planning_start_week=int(planning_start_week),
-        )
-
-        report_html = build_print_report(
-            season=int(season),
-            planning_start_week=int(planning_start_week),
-            goal_week=int(goal_week),
-            last_week=rules.last_week,
-            lookback_games=int(lookback_games),
-            already_used_names=list(already_used_names),
-            rankings=rankings,
-            score_predictions=score_predictions,
-            overall_recommendations=overall_recommendations,
-            goal_recommendations=goal_recommendations,
-            recommended_score_charts=recommended_score_charts,
-            overall_survival=overall_survival,
-            goal_survival=goal_survival,
-            validation_metrics=validation_metrics,
-            precision_note=precision_note,
-        )
-
-        st.session_state["_survival_report_result"] = {
-            "key": run_key,
-            "rankings": rankings,
-            "score_predictions": score_predictions,
-            "probabilities": probabilities,
-            "overall_survival": float(overall_survival),
-            "goal_survival": float(goal_survival),
-            "overall_recommendations": overall_recommendations,
-            "goal_recommendations": goal_recommendations,
-            "recommended_score_charts": recommended_score_charts,
-            "training_rows_count": training_rows_count,
-            "validation_metrics": validation_metrics,
-            "precision_note": precision_note,
-            "feature_store_path": str(feature_store_path),
-            "appended_feature_rows": int(appended_feature_rows),
-            "report_html": report_html,
-        }
-
-    # The report tables and metrics are now materialized, so release the large
-    # estimator/training/PBP objects instead of holding them for the session.
-    del bundle
-    del training_rows
-    del pbp
-    del schedule
-
-    try:
-        predictor.load_model_data.clear()
-    except Exception:
-        pass
-
-    gc.collect()
-
-
-result = st.session_state.get("_survival_report_result")
-
-if result is not None and result.get("key") == run_key:
-    metrics = result["validation_metrics"]
-
-    st.divider()
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric(
-        "Season survival",
-        f'{100 * float(result["overall_survival"]):.2f}%',
-    )
-    m2.metric(
-        f"Survive through Week {int(goal_week)}",
-        f'{100 * float(result["goal_survival"]):.2f}%',
-    )
-    m3.metric("Validation MAE", f"{metrics['mae']:.2f} pts")
-    m4.metric(
-        "Training rows",
-        f'{int(result["training_rows_count"]):,}',
-    )
-    st.caption(
-        f"Persistent feature store: `{result['feature_store_path']}` • "
-        f"{int(result['appended_feature_rows']):,} new feature rows added this run"
-    )
-
-    st.subheader(
-        f"1. Current SEC ranking entering Week {int(planning_start_week)}"
-    )
-    st.dataframe(
-        result["rankings"],
-        hide_index=True,
-        use_container_width=True,
-    )
-
-    st.subheader("2. Best overall survival plan")
-    st.caption(
-        f"Optimized jointly from Week {int(planning_start_week)} through Week {rules.last_week}."
-    )
-    st.dataframe(
-        result["overall_recommendations"],
-        hide_index=True,
-        use_container_width=True,
-    )
-
-    st.subheader(
-        f"3. Best choices to make it through goal Week {int(goal_week)}"
-    )
-    st.caption(
-        "This horizon can use strong teams more aggressively because it does "
-        "not reserve them for weeks after the selected goal."
-    )
-    st.dataframe(
-        result["goal_recommendations"],
-        hide_index=True,
-        use_container_width=True,
-    )
-
-    st.subheader(
-        f"4. Week {int(planning_start_week)} score predictor"
-    )
-    if result["score_predictions"].empty:
-        st.warning(
-            f"No SEC-related games were modeled for Week "
-            f"{int(planning_start_week)}."
-        )
-    else:
-        st.dataframe(
-            result["score_predictions"],
-            hide_index=True,
-            use_container_width=True,
-        )
-
-    st.markdown("#### Recommended pick score distribution")
-    score_charts = result.get("recommended_score_charts", [])
-    st.caption(
-        "Both teams use the same held-out prediction errors as the Score "
-        "Predictor. Blue is the model-projected winner; red is "
-        "the projected loser."
-    )
-
-    def render_score_comparison(chart: dict) -> None:
-        winner_team = chart["winner_team"]
-        loser_team = chart["loser_team"]
-
-        st.markdown(
-            f'**{chart["matchup"]}** — '
-            f'🔵 {winner_team} vs 🔴 {loser_team}'
-        )
-        st.bar_chart(
-            chart["comparison_distribution"],
-            x="Score",
-            y=[winner_team, loser_team],
-            color=["#4c78a8", "#d62728"],
-            stack=False,
-            use_container_width=True,
-        )
-        st.caption(
-            f'🔵 {winner_team}: '
-            f'{100 * chart["winner_win_probability"]:.1f}% win • '
-            f'expected {chart["winner_expected_score"]:.1f} • '
-            f'80% range {chart["winner_p10"]:.0f}–'
-            f'{chart["winner_p90"]:.0f}  |  '
-            f'🔴 {loser_team}: '
-            f'{100 * chart["loser_win_probability"]:.1f}% win • '
-            f'expected {chart["loser_expected_score"]:.1f} • '
-            f'80% range {chart["loser_p10"]:.0f}–'
-            f'{chart["loser_p90"]:.0f}'
-        )
-
-    if not score_charts:
-        st.warning("No recommended-pick score distributions are available.")
-    elif len(score_charts) == 1:
-        render_score_comparison(score_charts[0])
-    else:
-        columns = st.columns(len(score_charts))
-        for column, chart in zip(columns, score_charts):
-            with column:
-                render_score_comparison(chart)
-
-    st.subheader("5. Print-friendly report")
-    st.download_button(
-        "Download print-friendly HTML report",
-        data=result["report_html"].encode("utf-8"),
-        file_name=(
-            f"sec_pickem_survival_{int(season)}_week_"
-            f"{int(planning_start_week)}_to_{int(goal_week)}.html"
-        ),
-        mime="text/html",
-        use_container_width=True,
-    )
-    st.caption(
-        "The report inserts page breaks between Rankings, the two Best Plan "
-        "tables, and the Week score predictor + distribution graph(s). Open it "
-        "in a browser and use Print → Save as PDF."
-    )
-
-    with st.expander("All modeled SEC win probabilities by week"):
-        display = result["probabilities"].copy()
-        display["Win %"] = (
-            100 * display["win_probability"]
-        ).round(1)
-        display["Expected Score"] = display["expected_points"].round(1)
-        display["Opponent Expected"] = display[
-            "opponent_expected_points"
-        ].round(1)
-
-        st.dataframe(
-            display[
-                [
-                    "week",
-                    "team",
-                    "opponent",
-                    "location",
-                    "Win %",
-                    "Expected Score",
-                    "Opponent Expected",
-                ]
-            ].rename(
-                columns={
-                    "week": "Week",
-                    "team": "Team",
-                    "opponent": "Opponent",
-                    "location": "Location",
-                }
-            ),
-            hide_index=True,
-            use_container_width=True,
-        )
-
+st.subheader(
+    f"4. Week {int(planning_start_week)} score predictor"
+)
+if score_predictions.empty:
     st.warning(
-        "Survival percentages multiply modeled game-level win probabilities "
-        "and therefore assume independence across games. Future-week team "
-        "features are frozen at the planning week to prevent future-data leakage. "
-        + result["precision_note"]
+        f"No SEC-related games were modeled for Week "
+        f"{int(planning_start_week)}."
+    )
+else:
+    st.dataframe(
+        score_predictions,
+        hide_index=True,
+        use_container_width=True,
     )
 
-elif not execute:
-    st.caption(
-        "Set the inputs above, including your goal survival week, then click "
-        "**Run training & build survival report**. No model training starts "
-        "until you click the button."
+st.markdown("#### Recommended pick score distribution")
+st.caption(
+    "Both teams use the same held-out prediction errors as the Score "
+    "Predictor. Blue is the model-projected winner; red is "
+    "the projected loser."
+)
+
+def render_score_comparison(chart: dict) -> None:
+    winner_team = chart["winner_team"]
+    loser_team = chart["loser_team"]
+
+    st.markdown(
+        f'**{chart["matchup"]}** — '
+        f'🔵 {winner_team} vs 🔴 {loser_team}'
     )
+    st.bar_chart(
+        chart["comparison_distribution"],
+        x="Score",
+        y=[winner_team, loser_team],
+        color=["#4c78a8", "#d62728"],
+        stack=False,
+        use_container_width=True,
+    )
+    st.caption(
+        f'🔵 {winner_team}: '
+        f'{100 * chart["winner_win_probability"]:.1f}% win • '
+        f'expected {chart["winner_expected_score"]:.1f} • '
+        f'80% range {chart["winner_p10"]:.0f}–'
+        f'{chart["winner_p90"]:.0f}  |  '
+        f'🔴 {loser_team}: '
+        f'{100 * chart["loser_win_probability"]:.1f}% win • '
+        f'expected {chart["loser_expected_score"]:.1f} • '
+        f'80% range {chart["loser_p10"]:.0f}–'
+        f'{chart["loser_p90"]:.0f}'
+    )
+
+if not score_charts:
+    st.warning("No recommended-pick score distributions are available.")
+elif len(score_charts) == 1:
+    render_score_comparison(score_charts[0])
+else:
+    columns = st.columns(len(score_charts))
+    for column, chart in zip(columns, score_charts):
+        with column:
+            render_score_comparison(chart)
+
+st.subheader("5. Print-friendly report")
+st.download_button(
+    "Download print-friendly HTML report",
+    data=report_html.encode("utf-8"),
+    file_name=(
+        f"sec_pickem_survival_{int(season)}_week_"
+        f"{int(planning_start_week)}_to_{int(goal_week)}.html"
+    ),
+    mime="text/html",
+    use_container_width=True,
+)
+st.caption(
+    "The report inserts page breaks between Rankings, the two Best Plan "
+    "tables, and the Week score predictor + distribution graph(s). Open it "
+    "in a browser and use Print → Save as PDF."
+)
+
+with st.expander("All modeled SEC win probabilities by week"):
+    show_probabilities(probabilities)
+
+st.warning(
+    "Survival percentages multiply modeled game-level win probabilities "
+    "and therefore assume independence across games. Future-week team "
+    "features are frozen at the planning week to prevent future-data leakage. "
+    + precision_note
+)

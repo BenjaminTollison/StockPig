@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Iterable
 
-import numpy as np
 import pandas as pd
 import streamlit as st
 
-from cfb_data import load_pbp, load_schedule
-from team_stats import get_team_defense, get_team_offense, make_feature_context
+from college_page import season_data
+from predictor_core_gpu import get_default_week
+from team_stats import get_team_defense, get_team_offense
+from training_box import training_box
 
 
 # =============================================================================
@@ -16,7 +16,6 @@ from team_stats import get_team_defense, get_team_offense, make_feature_context
 # =============================================================================
 
 DEFAULT_SEASON = datetime.now(timezone.utc).year
-DEFAULT_LOOKBACK_GAMES = 10
 
 # Current SEC membership, keyed by ESPN team id.
 SEC_TEAMS = {
@@ -98,490 +97,13 @@ st.set_page_config(
 )
 
 
-# =============================================================================
-# SportsDataverse normalization
-# =============================================================================
-
-def _as_pandas(data) -> pd.DataFrame:
-    if isinstance(data, pd.DataFrame):
-        return data.copy()
-    if hasattr(data, "to_pandas"):
-        return data.to_pandas()
-    return pd.DataFrame(data)
-
-
-def _first_existing(df: pd.DataFrame, names: Iterable[str]) -> str | None:
-    for name in names:
-        if name in df.columns:
-            return name
-    return None
-
-
-def _series_or_default(
-    df: pd.DataFrame,
-    names: Iterable[str],
-    default: object = np.nan,
-) -> pd.Series:
-    column = _first_existing(df, names)
-    if column is None:
-        return pd.Series(default, index=df.index)
-    return df[column]
-
-
-def _coerce_bool_series(
-    series: pd.Series,
-    default: bool = False,
-) -> pd.Series:
-    if pd.api.types.is_bool_dtype(series):
-        return series.fillna(default).astype(bool)
-
-    numeric = pd.to_numeric(series, errors="coerce")
-    result = pd.Series(default, index=series.index, dtype=bool)
-
-    numeric_mask = numeric.notna()
-    result.loc[numeric_mask] = numeric.loc[numeric_mask].ne(0)
-
-    text = series.astype("string").str.strip().str.lower()
-    result.loc[text.isin({"true", "t", "yes", "y", "1", "final", "completed"})] = True
-    result.loc[text.isin({"false", "f", "no", "n", "0", "scheduled"})] = False
-    return result
-
-
-def normalize_schedule(raw_schedule) -> pd.DataFrame:
-    raw = _as_pandas(raw_schedule)
-    out = pd.DataFrame(index=raw.index)
-
-    out["game_id"] = pd.to_numeric(
-        _series_or_default(raw, ["game_id", "id"]),
-        errors="coerce",
-    )
-    out["season"] = pd.to_numeric(
-        _series_or_default(raw, ["season", "year"]),
-        errors="coerce",
-    )
-    out["week"] = pd.to_numeric(
-        _series_or_default(raw, ["week", "wk"]),
-        errors="coerce",
-    )
-    out["start_date"] = pd.to_datetime(
-        _series_or_default(raw, ["start_date", "game_date", "date"]),
-        utc=True,
-        errors="coerce",
-    )
-
-    out["home_id"] = pd.to_numeric(
-        _series_or_default(raw, ["home_id", "home_team_id", "homeTeamId"]),
-        errors="coerce",
-    )
-    out["away_id"] = pd.to_numeric(
-        _series_or_default(raw, ["away_id", "away_team_id", "awayTeamId"]),
-        errors="coerce",
-    )
-
-    out["home_team"] = _series_or_default(
-        raw,
-        ["home_team", "homeTeamName", "home_location"],
-        default="Home",
-    ).astype(str)
-    out["away_team"] = _series_or_default(
-        raw,
-        ["away_team", "awayTeamName", "away_location"],
-        default="Away",
-    ).astype(str)
-
-    out["home_abbreviation"] = _series_or_default(
-        raw,
-        ["home_abbreviation", "homeTeamAbbrev", "home_team_abbreviation"],
-        default="",
-    ).astype(str)
-    out["away_abbreviation"] = _series_or_default(
-        raw,
-        ["away_abbreviation", "awayTeamAbbrev", "away_team_abbreviation"],
-        default="",
-    ).astype(str)
-
-    out["home_score"] = pd.to_numeric(
-        _series_or_default(raw, ["home_score", "home_points", "homeScore"]),
-        errors="coerce",
-    )
-    out["away_score"] = pd.to_numeric(
-        _series_or_default(raw, ["away_score", "away_points", "awayScore"]),
-        errors="coerce",
-    )
-
-    completed_column = _first_existing(
-        raw,
-        ["completed", "status_type_completed", "status_completed"],
-    )
-    explicit_completed = pd.Series(False, index=raw.index, dtype=bool)
-    if completed_column is not None:
-        explicit_completed = _coerce_bool_series(raw[completed_column])
-
-    score_completed = out["home_score"].notna() & out["away_score"].notna()
-    out["completed"] = explicit_completed | score_completed
-
-    out = out.dropna(
-        subset=["game_id", "season", "week", "home_id", "away_id"]
-    ).copy()
-
-    out[["game_id", "season", "week", "home_id", "away_id"]] = out[
-        ["game_id", "season", "week", "home_id", "away_id"]
-    ].astype(int)
-
-    return out.drop_duplicates("game_id").reset_index(drop=True)
-
-
-def _fill_from_schedule(
-    pbp: pd.DataFrame,
-    schedule: pd.DataFrame,
-    target: str,
-    schedule_column: str,
-) -> None:
-    mapping = schedule.set_index("game_id")[schedule_column]
-    mapped = pbp["game_id"].map(mapping)
-
-    if target not in pbp.columns:
-        pbp[target] = mapped
-    else:
-        pbp[target] = pbp[target].where(pbp[target].notna(), mapped)
-
-
-def _map_team_values_to_ids(
-    pbp: pd.DataFrame,
-    column: str,
-) -> None:
-    if column not in pbp.columns:
-        return
-
-    original = pbp[column]
-    numeric = pd.to_numeric(original, errors="coerce")
-    unresolved = numeric.isna() & original.notna()
-
-    if not unresolved.any():
-        pbp[column] = numeric
-        return
-
-    text = original.astype(str).str.strip().str.upper()
-
-    home_candidates = []
-    away_candidates = []
-
-    for candidate in ["home", "homeTeamAbbrev", "homeTeamName", "home_team"]:
-        if candidate in pbp.columns:
-            home_candidates.append(
-                pbp[candidate].astype(str).str.strip().str.upper()
-            )
-
-    for candidate in ["away", "awayTeamAbbrev", "awayTeamName", "away_team"]:
-        if candidate in pbp.columns:
-            away_candidates.append(
-                pbp[candidate].astype(str).str.strip().str.upper()
-            )
-
-    for candidate in home_candidates:
-        mask = unresolved & text.eq(candidate)
-        numeric.loc[mask] = pd.to_numeric(
-            pbp.loc[mask, "homeTeamId"],
-            errors="coerce",
-        )
-
-    for candidate in away_candidates:
-        mask = numeric.isna() & original.notna() & text.eq(candidate)
-        numeric.loc[mask] = pd.to_numeric(
-            pbp.loc[mask, "awayTeamId"],
-            errors="coerce",
-        )
-
-    pbp[column] = numeric
-
-
-def normalize_pbp_for_stats(
-    raw_pbp,
-    schedule: pd.DataFrame,
-) -> pd.DataFrame:
-    """
-    Adapt current/legacy SportsDataverse CFB PBP into the schema expected by
-    stat_processing.py.
-    """
-
-    pbp = _as_pandas(raw_pbp)
-
-    game_col = _first_existing(pbp, ["game_id", "id"])
-    if game_col is None:
-        raise KeyError("PBP is missing game_id")
-
-    if game_col != "game_id":
-        pbp["game_id"] = pbp[game_col]
-
-    pbp["game_id"] = pd.to_numeric(pbp["game_id"], errors="coerce")
-    pbp = pbp.dropna(subset=["game_id"]).copy()
-    pbp["game_id"] = pbp["game_id"].astype(int)
-
-    aliases = {
-        "season": ["season", "year"],
-        "week": ["week", "wk"],
-        "homeTeamId": ["homeTeamId", "home_team_id", "home_id"],
-        "awayTeamId": ["awayTeamId", "away_team_id", "away_id"],
-        "homeTeamAbbrev": ["homeTeamAbbrev", "home_abbreviation"],
-        "awayTeamAbbrev": ["awayTeamAbbrev", "away_abbreviation"],
-        "homeScore": ["homeScore", "home_score", "home_points"],
-        "awayScore": ["awayScore", "away_score", "away_points"],
-        "EPA": ["EPA", "epa"],
-        "sack": ["sack", "sack_vec"],
-        "turnover_vec": ["turnover_vec", "turnover"],
-        "status_type_completed": ["status_type_completed", "completed"],
-    }
-
-    for target, candidates in aliases.items():
-        source = _first_existing(pbp, candidates)
-        if target not in pbp.columns and source is not None:
-            pbp[target] = pbp[source]
-
-    _fill_from_schedule(pbp, schedule, "homeTeamId", "home_id")
-    _fill_from_schedule(pbp, schedule, "awayTeamId", "away_id")
-    _fill_from_schedule(pbp, schedule, "homeTeamAbbrev", "home_abbreviation")
-    _fill_from_schedule(pbp, schedule, "awayTeamAbbrev", "away_abbreviation")
-    _fill_from_schedule(pbp, schedule, "homeScore", "home_score")
-    _fill_from_schedule(pbp, schedule, "awayScore", "away_score")
-    _fill_from_schedule(pbp, schedule, "status_type_completed", "completed")
-
-    if "season" not in pbp.columns:
-        _fill_from_schedule(pbp, schedule, "season", "season")
-    if "week" not in pbp.columns:
-        _fill_from_schedule(pbp, schedule, "week", "week")
-
-    # Prefer direct ESPN numeric possession ids when available.
-    direct_pos_id = _first_existing(
-        pbp,
-        [
-            "start.pos_team.id",
-            "start_pos_team_id",
-            "pos_team_id",
-            "posteam_id",
-        ],
-    )
-    direct_def_id = _first_existing(
-        pbp,
-        [
-            "start.def_pos_team.id",
-            "start_def_pos_team_id",
-            "def_pos_team_id",
-            "defteam_id",
-        ],
-    )
-
-    if direct_pos_id is not None:
-        pbp["pos_team"] = pd.to_numeric(
-            pbp[direct_pos_id],
-            errors="coerce",
-        )
-    elif "pos_team" not in pbp.columns:
-        source = _first_existing(
-            pbp,
-            [
-                "posteam",
-                "possession_team",
-                "offense_team",
-                "start.pos_team.name",
-            ],
-        )
-        if source is not None:
-            pbp["pos_team"] = pbp[source]
-
-    if direct_def_id is not None:
-        pbp["def_pos_team"] = pd.to_numeric(
-            pbp[direct_def_id],
-            errors="coerce",
-        )
-    elif "def_pos_team" not in pbp.columns:
-        source = _first_existing(
-            pbp,
-            [
-                "defteam",
-                "defense_team",
-                "start.def_pos_team.name",
-            ],
-        )
-        if source is not None:
-            pbp["def_pos_team"] = pbp[source]
-
-    _map_team_values_to_ids(pbp, "pos_team")
-    _map_team_values_to_ids(pbp, "def_pos_team")
-
-    possession_is_home_col = _first_existing(
-        pbp,
-        ["start.is_home", "is_home"],
-    )
-    if possession_is_home_col is not None:
-        possession_is_home = _coerce_bool_series(
-            pbp[possession_is_home_col]
-        )
-
-        pos_missing = pbp["pos_team"].isna()
-        pbp.loc[pos_missing & possession_is_home, "pos_team"] = pbp.loc[
-            pos_missing & possession_is_home,
-            "homeTeamId",
-        ]
-        pbp.loc[pos_missing & ~possession_is_home, "pos_team"] = pbp.loc[
-            pos_missing & ~possession_is_home,
-            "awayTeamId",
-        ]
-
-        def_missing = pbp["def_pos_team"].isna()
-        pbp.loc[def_missing & possession_is_home, "def_pos_team"] = pbp.loc[
-            def_missing & possession_is_home,
-            "awayTeamId",
-        ]
-        pbp.loc[def_missing & ~possession_is_home, "def_pos_team"] = pbp.loc[
-            def_missing & ~possession_is_home,
-            "homeTeamId",
-        ]
-
-    # Turnovers sometimes need to be reconstructed.
-    if "turnover_vec" not in pbp.columns:
-        interception = (
-            _coerce_bool_series(pbp["int"])
-            if "int" in pbp.columns
-            else pd.Series(False, index=pbp.index)
-        )
-        fumble_lost = (
-            _coerce_bool_series(pbp["fumble_lost"])
-            if "fumble_lost" in pbp.columns
-            else pd.Series(False, index=pbp.index)
-        )
-        pbp["turnover_vec"] = interception | fumble_lost
-
-    required = [
-        "game_id",
-        "season",
-        "week",
-        "homeTeamId",
-        "awayTeamId",
-        "homeScore",
-        "awayScore",
-        "pos_team",
-        "def_pos_team",
-        "EPA",
-        "pass",
-        "rush",
-        "sack",
-        "turnover_vec",
-    ]
-
-    missing = [column for column in required if column not in pbp.columns]
-    if missing:
-        raise KeyError(
-            "PBP could not be normalized for stat_processing.py. Missing: "
-            + ", ".join(missing)
-        )
-
-    for column in [
-        "season",
-        "week",
-        "homeTeamId",
-        "awayTeamId",
-        "homeScore",
-        "awayScore",
-        "pos_team",
-        "def_pos_team",
-        "EPA",
-    ]:
-        pbp[column] = pd.to_numeric(
-            pbp[column],
-            errors="coerce",
-        )
-
-    for column in ["pass", "rush", "sack", "turnover_vec"]:
-        pbp[column] = _coerce_bool_series(pbp[column])
-
-    if "penalty_no_play" in pbp.columns:
-        pbp["penalty_no_play"] = _coerce_bool_series(
-            pbp["penalty_no_play"]
-        )
-
-    score_completed = (
-        pbp["homeScore"].notna()
-        & pbp["awayScore"].notna()
-    )
-
-    if "status_type_completed" in pbp.columns:
-        pbp["status_type_completed"] = (
-            _coerce_bool_series(pbp["status_type_completed"])
-            | score_completed
-        )
-    else:
-        pbp["status_type_completed"] = score_completed
-
-    return pbp
-
-
-# =============================================================================
-# Loading
-# =============================================================================
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_rankings_data(
-    season: int,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    # Previous season is included so Week 1 / early season rankings have history.
-    seasons = [season - 1, season]
-
-    schedule = load_schedule(seasons, normalize_schedule)
-    pbp = load_pbp(seasons, schedule, normalize_pbp_for_stats)
-
-    return pbp, schedule
-
-
-# =============================================================================
-# Feature calculation
-# =============================================================================
-
-def get_default_week(
-    schedule: pd.DataFrame,
-    season: int,
-) -> int:
-    games = schedule[
-        schedule["season"] == season
-    ].dropna(subset=["week"]).copy()
-
-    if games.empty:
-        raise ValueError(
-            f"No schedule data is available for {season}."
-        )
-
-    now = pd.Timestamp.now(tz="UTC")
-
-    if games["start_date"].notna().any():
-        week_dates = games.groupby("week")["start_date"].agg(
-            ["min", "max"]
-        )
-
-        for week, row in week_dates.iterrows():
-            if pd.notna(row["min"]) and pd.notna(row["max"]):
-                if (
-                    row["min"] - pd.Timedelta(days=2)
-                    <= now
-                    <= row["max"] + pd.Timedelta(days=2)
-                ):
-                    return int(week)
-
-        midpoint = (
-            week_dates["min"]
-            + (week_dates["max"] - week_dates["min"]) / 2
-        )
-        return int((midpoint - now).abs().idxmin())
-
-    return int(games["week"].max())
-
-
 def build_sec_feature_table(
-    pbp: pd.DataFrame,
+    context,
     season: int,
     week: int,
     lookback_games: int,
     progress_callback=None,
 ) -> pd.DataFrame:
-    context = make_feature_context(pbp)
     rows = []
     total = len(SEC_TEAMS)
 
@@ -894,6 +416,8 @@ st.caption(
     "SportsDataverse play-by-play features."
 )
 
+lookback_games = training_box("college").lookback_games
+
 with st.sidebar:
     st.header("Ranking settings")
 
@@ -906,9 +430,8 @@ with st.sidebar:
     )
 
 with st.spinner("Loading SportsDataverse schedule and play-by-play..."):
-    pbp, schedule = load_rankings_data(
-        int(season)
-    )
+    data = season_data(int(season))
+schedule = data.schedule
 
 available_weeks = sorted(
     schedule[
@@ -948,17 +471,6 @@ with st.sidebar:
         ),
     )
 
-    lookback_games = st.slider(
-        "Games in recent-form window",
-        min_value=3,
-        max_value=15,
-        value=DEFAULT_LOOKBACK_GAMES,
-        help=(
-            "The most recent N completed games are used. "
-            "Previous-season games are available early in the season."
-        ),
-    )
-
 st.info(
     f"These rankings represent information available **before "
     f"{int(season)} Week {int(week)}**, using each team's most recent "
@@ -980,7 +492,7 @@ def update_ranking_progress(
     )
 
 feature_table = build_sec_feature_table(
-    pbp=pbp,
+    context=data.context,
     season=int(season),
     week=int(week),
     lookback_games=int(lookback_games),

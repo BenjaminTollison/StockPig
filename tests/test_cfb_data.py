@@ -1,10 +1,14 @@
+from concurrent.futures import ThreadPoolExecutor
 import ast
 from datetime import datetime, timezone
+import email.message
+import email.utils
 import logging
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 import pandas as pd
@@ -19,7 +23,6 @@ DURING_2026 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 AFTER_2026 = datetime(2027, 3, 1, tzinfo=timezone.utc)
 READERS = (
     "stat_processing.py",
-    "predictor_core.py",
     "predictor_core_gpu.py",
     "pages/predictor_model.py",
     "pages/score_predictor_gpu.py",
@@ -49,6 +52,7 @@ class CacheTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name) / "cache"
+        self.clock = 1_800_000_000.0
         self.version = {"etag": "one", "last_modified": "Mon"}
         self.remote = mock.Mock(side_effect=lambda url: (url, dict(self.version)))
         self.fetch = mock.Mock(
@@ -58,11 +62,14 @@ class CacheTests(unittest.TestCase):
             mock.patch.object(cfb_data, "CACHE_DIR", self.folder),
             mock.patch.object(release_files, "_remote_file", self.remote),
             mock.patch.object(release_files, "_fetch", self.fetch),
+            mock.patch.object(release_files, "_now", lambda: self.clock),
         ):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def get(self, season, now):
+    def get(self, season, now, later=release_files.CHECK_SECONDS):
+        """Ask for a season, by default just late enough for its server to be asked again."""
+        self.clock += later
         path = cfb_data._season_file("pbp", season, now)
         return None if path is None else pl.read_parquet(path)["tag"][0]
 
@@ -137,6 +144,75 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(self.get(2026, DURING_2026), "one")
 
 
+    def test_many_page_loads_make_one_check(self):
+        self.get(2026, DURING_2026)
+        self.version["etag"] = "two"
+        with ThreadPoolExecutor(8) as pool:
+            tags = list(pool.map(lambda _: self.get(2026, DURING_2026, later=0), range(40)))
+        self.assertEqual((set(tags), self.remote.call_count), ({"one"}, 1))
+        self.assertEqual(self.get(2026, DURING_2026), "two")
+        self.assertEqual((self.remote.call_count, self.fetch.call_count), (2, 2))
+
+    def test_threads_that_are_due_together_check_once(self):
+        self.get(2026, DURING_2026)
+        self.clock += release_files.CHECK_SECONDS
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda _: self.get(2026, DURING_2026, later=0), range(40)))
+        self.assertEqual((self.remote.call_count, self.fetch.call_count), (2, 1))
+
+    def test_pages_do_not_ask_the_server_when_there_is_a_copy(self):
+        self.get(2026, DURING_2026)
+        self.clock += 10 * release_files.CHECK_SECONDS
+        cfb_data._season_file("pbp", 2026, DURING_2026, check=False)
+        self.assertEqual(self.remote.call_count, 1)
+        cfb_data._season_file("pbp", 2025, DURING_2026, check=False)
+        self.assertEqual(self.remote.call_count, 2)
+
+    def refuse(self, code, **headers):
+        message = email.message.Message()
+        for name, value in headers.items():
+            message[name.replace("_", "-")] = value
+        self.remote.side_effect = urllib.error.HTTPError("https://example.invalid", code, "no", message, None)
+
+    def checks_after(self, seconds):
+        before = self.remote.call_count
+        logging.disable(logging.WARNING)
+        try:
+            self.get(2026, DURING_2026, later=seconds)
+        finally:
+            logging.disable(logging.NOTSET)
+        return self.remote.call_count - before
+
+    def test_a_failed_check_is_not_retried_early(self):
+        self.get(2026, DURING_2026)
+        self.remote.side_effect = urllib.error.URLError("offline")
+        self.assertEqual([self.checks_after(s) for s in (300, 1, 298, 1, 299, 1)], [1, 0, 0, 1, 0, 1])
+
+    def test_refusals_wait_longer_each_time_and_success_resets_it(self):
+        self.get(2026, DURING_2026)
+        good = self.remote.side_effect
+        for code in (403, 429, 503):
+            self.refuse(code)
+            self.assertEqual([self.checks_after(s) for s in (300, 299, 1, 599, 1, 1199, 1)], [1, 0, 1, 0, 1, 0, 1])
+            self.remote.side_effect = good
+            self.assertEqual([self.checks_after(s) for s in (2399, 1)], [0, 1])
+
+    def test_retry_after_is_honoured(self):
+        self.get(2026, DURING_2026)
+        self.refuse(429, Retry_After="5000")
+        self.assertEqual([self.checks_after(s) for s in (300, 4999, 1)], [1, 0, 1])
+        when = datetime.fromtimestamp(self.clock + 9000, timezone.utc)
+        self.refuse(503, Retry_After=email.utils.format_datetime(when, usegmt=True))
+        self.assertEqual([self.checks_after(s) for s in (5000, 3998, 3)], [1, 0, 1])
+
+    def test_a_first_download_that_failed_says_when_it_will_try_again(self):
+        self.remote.side_effect = urllib.error.URLError("offline")
+        for later in (0, 1):
+            with self.assertRaisesRegex(OSError, "offline"):
+                self.get(2026, DURING_2026, later)
+        self.assertEqual(self.remote.call_count, 1)
+
+
 class MixedSeasonTests(unittest.TestCase):
     """A season with older column names must survive beside a current one."""
 
@@ -162,19 +238,19 @@ class MixedSeasonTests(unittest.TestCase):
     }
 
     def test_each_reader_keeps_every_season(self):
-        import predictor_core
         import predictor_core_gpu
 
         with tempfile.TemporaryDirectory() as folder:
-            def season_file(kind, season, now):
+            def season_file(kind, season, now, check=True):
                 path = Path(folder) / f"{kind}{season}.parquet"
                 plays = self.CURRENT if season == 2025 else self.OLDER
                 pl.DataFrame(plays if kind == "pbp" else self.SCHEDULES[season]).write_parquet(path)
                 return path
 
-            for core in (predictor_core, predictor_core_gpu):
-                with mock.patch.object(cfb_data, "_season_file", season_file):
-                    pbp, schedule = core.load_model_data.__wrapped__(2025, 2025)
+            with mock.patch.object(cfb_data, "_season_file", season_file):
+                core = predictor_core_gpu
+                schedule = cfb_data.load_schedule([2024, 2025], core.normalize_schedule)
+                pbp = cfb_data.load_pbp([2024, 2025], schedule, core.normalize_pbp_for_stats)
                 self.assertEqual(schedule.home_score.tolist(), [21, 30])
                 self.assertEqual(pbp.game_id.tolist(), [2, 2, 1, 1])
                 self.assertEqual(pbp.season.tolist(), [2024, 2024, 2025, 2025])

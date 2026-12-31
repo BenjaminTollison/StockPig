@@ -5,9 +5,9 @@ import streamlit as st
 
 from scipy.stats import norm
 
-import sportsdataverse as sdv
-
-from sportsdataverse.cfb.cfb_ratings import cfb_ratings
+import cfb_data
+from data_watch import data_line, data_version, first_seen
+from rating_data import team_ratings
 from sportsdataverse.cfb.cfb_game_predict import cfb_predict_games
 
 try:
@@ -37,19 +37,15 @@ st.set_page_config(
 # DATA
 # ---------------------------------------------------------
 
-@st.cache_data(ttl=3600)
-def load_schedule(season: int):
-    """
-    Load current + previous season.
+# The schedule uses the first and last of these; the ratings use the last two.
+SEASONS = (SEASON - 2, SEASON - 1, SEASON)
 
-    Previous season is useful for estimating uncertainty
-    and early-season fallback information.
-    """
 
-    schedule = sdv.cfb.load_cfb_schedule(
-        seasons=[season - 2, season],
-        return_as_pandas=True,
-    )
+@st.cache_data(show_spinner=False, max_entries=2)
+def load_schedule(version):
+    """The season, and the one two years before for estimating uncertainty."""
+
+    schedule = cfb_data.load_schedule([SEASON - 2, SEASON], lambda raw: raw, check=False)
 
     schedule["start_date"] = pd.to_datetime(
         schedule["start_date"],
@@ -130,10 +126,12 @@ def get_sec_games(
 # RATINGS
 # ---------------------------------------------------------
 
+@st.cache_data(show_spinner="Rating the teams...", max_entries=20)
 def make_ratings(
-    schedule: pd.DataFrame,
+    _schedule: pd.DataFrame,
     season: int,
     week,
+    version,
 ):
     """
     Build opponent-adjusted ratings using only games that occurred
@@ -144,9 +142,9 @@ def make_ratings(
     """
 
     # Get all games from the week we're trying to predict.
-    week_games = schedule[
-        (schedule["season"] == season)
-        & (schedule["week"] == week)
+    week_games = _schedule[
+        (_schedule["season"] == season)
+        & (_schedule["week"] == week)
     ].copy()
 
     if week_games.empty:
@@ -154,8 +152,7 @@ def make_ratings(
             f"No games found for season {season}, week {week}"
         )
 
-    # SportsDataverse's cfb_ratings() uses an as_of_date boundary:
-    # only games with date < as_of_date are included.
+    # Only games with date < as_of_date are included.
     #
     # By choosing the earliest kickoff date of the selected week,
     # NO games from that week leak into our ratings.
@@ -174,16 +171,7 @@ def make_ratings(
 
     as_of_date = first_game_date.date()
 
-    ratings = cfb_ratings(
-        seasons=[season - 1, season],
-        as_of_date=as_of_date,
-
-        # Important for SEC schedules because many early-season
-        # opponents are FCS schools.
-        fbs_only=False,
-
-        return_as_pandas=False,
-    )
+    ratings = team_ratings([season - 1, season], as_of_date)
 
     return ratings
 
@@ -439,7 +427,10 @@ st.caption(
 )
 
 
-schedule = load_schedule(SEASON)
+used_version = data_version("college", SEASONS)
+schedule = load_schedule(used_version)
+version = first_seen(used_version, data_version("college", SEASONS))
+data_line("college", SEASONS, version)
 
 default_week = get_default_week(
     schedule,
@@ -491,10 +482,10 @@ if sec_games.empty:
 
 
 ratings = make_ratings(
-    #pbp,
     schedule,
     SEASON,
-    week,
+    int(week),
+    version,
 )
 
 

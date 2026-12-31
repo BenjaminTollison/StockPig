@@ -3,8 +3,8 @@
 The play-by-play release has more than 600 columns per season and StockPig uses
 about 30, so only those are downloaded. Each season is kept under
 ``data/sportsdataverse/``. A season that had finished when it was last checked is
-never fetched again; the current season is fetched again only when the remote
-file has changed. Delete that folder to force a fresh download.
+never fetched again; the current season is checked at most every five minutes and
+fetched again only when the remote file has changed. Delete that folder to force a fresh download.
 """
 
 from __future__ import annotations
@@ -57,19 +57,25 @@ PBP_COLUMNS = (
     "penalty_no_play",
 )
 
+# Also kept, only for SportsDataverse's own team ratings (rating_data.py).
+RATING_COLUMNS = (
+    "wp_before", "punt", "text", "type.text", "drive.id", "start.adj_TimeSecsRem", "cleaned_text", "kneel_down",
+)
+
 
 def season_finished(season: int, now: datetime) -> bool:
     """The last game of a season is played in the following January."""
     return now >= datetime(int(season) + 1, 2, 1, tzinfo=timezone.utc)
 
 
-def _season_file(kind: str, season: int, now: datetime) -> Path | None:
+def _season_file(kind: str, season: int, now: datetime, check: bool = True) -> Path | None:
     """Make sure one season is on disk and current. None if it isn't published."""
     return release_files.refresh(
         CACHE_DIR / f"{kind}_{season}.parquet",
         URLS[kind].format(season=season),
-        PBP_COLUMNS if kind == "pbp" else None,
+        PBP_COLUMNS + RATING_COLUMNS if kind == "pbp" else None,
         season_finished(season, now),
+        check,
     )
 
 
@@ -113,11 +119,37 @@ def place_postseason(raw: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _load(kind: str, seasons: list[int], normalize) -> pd.DataFrame:
+def _read(kind: str, path: Path) -> pl.DataFrame:
+    if kind != "pbp":
+        return pl.read_parquet(path)
+    return pl.scan_parquet(path).select(pl.col("^.*$").exclude(RATING_COLUMNS)).collect()
+
+
+def published_frames(kind: str, seasons: list[int]) -> pl.DataFrame:
+    """The copies on disk as published, with only the kept columns. Fetches a missing one."""
+    now = datetime.now(timezone.utc)
+    paths = [_season_file(kind, season, now, check=False) for season in seasons]
+    frames = [pl.read_parquet(path) for path in paths if path is not None]
+    return pl.concat(frames, how="diagonal_relaxed") if frames else pl.DataFrame()
+
+
+def files(seasons: list[int]) -> list[Path]:
+    return [CACHE_DIR / f"{kind}_{season}.parquet" for kind in URLS for season in seasons]
+
+
+def refresh(seasons: list[int]) -> None:
+    """Fetch whatever has changed, at most as often as release_files allows."""
+    now = datetime.now(timezone.utc)
+    for kind in URLS:
+        for season in seasons:
+            _season_file(kind, season, now)
+
+
+def _load(kind: str, seasons: list[int], normalize, check: bool) -> pd.DataFrame:
     now = datetime.now(timezone.utc)
     seasons = [int(season) for season in seasons]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        paths = list(pool.map(lambda season: _season_file(kind, season, now), seasons))
+        paths = list(pool.map(lambda season: _season_file(kind, season, now, check), seasons))
 
     missing = [season for season, path in zip(seasons, paths) if path is None]
     if missing:
@@ -126,7 +158,7 @@ def _load(kind: str, seasons: list[int], normalize) -> pd.DataFrame:
     # Column names have changed between releases. Normalize each season by itself:
     # in a combined frame one season's names would hide another's.
     frames = [
-        normalize(pl.read_parquet(path).to_pandas())
+        normalize(_read(kind, path).to_pandas())
         for path in paths
         if path is not None
     ]
@@ -135,12 +167,12 @@ def _load(kind: str, seasons: list[int], normalize) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def load_schedule(seasons: list[int], normalize) -> pd.DataFrame:
+def load_schedule(seasons: list[int], normalize, check: bool = True) -> pd.DataFrame:
     """Schedules for the given seasons, each passed through ``normalize``."""
-    return _load("schedule", seasons, lambda raw: normalize(place_postseason(raw)))
+    return _load("schedule", seasons, lambda raw: normalize(place_postseason(raw)), check)
 
 
-def load_pbp(seasons: list[int], schedule: pd.DataFrame, normalize) -> pd.DataFrame:
+def load_pbp(seasons: list[int], schedule: pd.DataFrame, normalize, check: bool = True) -> pd.DataFrame:
     """Play-by-play, limited to PBP_COLUMNS, each season passed through ``normalize``.
 
     Weeks come from ``schedule`` (from load_schedule), where the postseason is in
@@ -156,4 +188,4 @@ def load_pbp(seasons: list[int], schedule: pd.DataFrame, normalize) -> pd.DataFr
             raw = raw.assign(**{week: scheduled.fillna(raw[week])})
         return normalize(raw, schedule)
 
-    return _load("pbp", seasons, with_schedule_weeks)
+    return _load("pbp", seasons, with_schedule_weeks, check)

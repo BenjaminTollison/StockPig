@@ -10,12 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 import pandas as pd
-import streamlit as st
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
@@ -536,24 +534,25 @@ def normalize_pbp_for_stats(raw_pbp, schedule: pd.DataFrame) -> pd.DataFrame:
 # =============================================================================
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_model_data(
-    first_feature_season: int,
-    target_season: int,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Load one extra season so Week 1 can use prior-season history."""
+@dataclass(frozen=True)
+class CollegeData:
+    """What the model needs from the plays: each team's added-up games, and the schedule."""
 
-    seasons = list(range(first_feature_season - 1, target_season + 1))
-
-    schedule = load_schedule(seasons, normalize_schedule)
-    pbp = load_pbp(seasons, schedule, normalize_pbp_for_stats)
-
-    return pbp, schedule
+    context: FeatureContext
+    schedule: pd.DataFrame
+    pbp_game_ids: frozenset[int]
 
 
-# =============================================================================
-# Feature engineering (team_stats.py)
-# =============================================================================
+def college_seasons(first_training_season: int, target_season: int) -> list[int]:
+    return list(range(int(first_training_season) - 1, int(target_season) + 1))
+
+
+def load_college_data(first_training_season: int, target_season: int, check: bool = True) -> CollegeData:
+    """Also loads the season before the first, so its early weeks have games to look back on."""
+    seasons = college_seasons(first_training_season, target_season)
+    schedule = load_schedule(seasons, normalize_schedule, check)
+    pbp = load_pbp(seasons, schedule, normalize_pbp_for_stats, check)
+    return CollegeData(make_feature_context(pbp), schedule, frozenset(pbp["game_id"].unique().tolist()))
 
 
 def build_feature_row(
@@ -613,19 +612,16 @@ def games_before_target(
 
 
 def build_historical_training_rows(
+    data: CollegeData,
     first_training_season: int,
     target_season: int,
     target_week: int,
     lookback_games: int,
-    progress_callback=None,
-    exclude_game_ids: set[int] | None = None,
 ) -> pd.DataFrame:
     """Create two leakage-safe score rows per historical SEC-related game."""
 
-    pbp, schedule = load_model_data(first_training_season, target_season)
-    context = make_feature_context(pbp)
-
-    eligible = games_before_target(schedule, target_season, target_week)
+    context = data.context
+    eligible = games_before_target(data.schedule, target_season, target_week)
 
     diagnostic_counts = {
         "schedule_rows_before_target": int(len(eligible)),
@@ -650,31 +646,14 @@ def build_historical_training_rows(
     eligible = eligible[eligible.apply(is_sec_game, axis=1)]
     diagnostic_counts["sec_related_rows"] = int(len(eligible))
 
-    pbp_game_ids = set(
-        pd.to_numeric(pbp["game_id"], errors="coerce").dropna().astype(int)
-    )
-    eligible = eligible[eligible["game_id"].isin(pbp_game_ids)]
+    eligible = eligible[eligible["game_id"].isin(data.pbp_game_ids)]
     diagnostic_counts["schedule_pbp_matched_rows"] = int(len(eligible))
 
     eligible = eligible.sort_values(["season", "week", "start_date", "game_id"])
 
-    if exclude_game_ids:
-        eligible = eligible[~eligible["game_id"].isin(exclude_game_ids)].copy()
-
     rows: list[dict] = []
 
-    total_games = len(eligible)
-
-    if progress_callback is not None:
-        progress_callback(
-            5,
-            f"Historical features: {total_games:,} eligible games found.",
-        )
-
-    for game_number, game in enumerate(
-        eligible.itertuples(index=False),
-        start=1,
-    ):
+    for game in eligible.itertuples(index=False):
         home_id = int(game.home_id)
         away_id = int(game.away_id)
         season = int(game.season)
@@ -736,23 +715,10 @@ def build_historical_training_rows(
                 }
             )
 
-        if progress_callback is not None and total_games > 0:
-            percent = 5 + int(95 * game_number / total_games)
-            progress_callback(
-                min(percent, 100),
-                (
-                    f"Historical features: {game_number:,}/{total_games:,} games "
-                    f"processed • {len(rows):,} scoring rows kept"
-                ),
-            )
-
     if not rows:
         # Give enough information to identify whether the schedule filter,
         # SEC filter, PBP join, or feature builder is responsible.
-        diagnostic_counts["pbp_rows"] = int(len(pbp))
-        diagnostic_counts["pbp_unique_games"] = int(
-            pd.to_numeric(pbp["game_id"], errors="coerce").dropna().nunique()
-        )
+        diagnostic_counts["pbp_unique_games"] = len(data.pbp_game_ids)
         diagnostic_counts["eligible_games_entering_feature_loop"] = int(len(eligible))
 
         sample_feature_diagnostics = []
@@ -805,123 +771,6 @@ def build_historical_training_rows(
     return pd.DataFrame(rows).sort_values(
         ["season", "week", "start_date", "game_id", "is_home"]
     ).reset_index(drop=True)
-
-
-# =============================================================================
-# Persistent incremental historical feature store
-# =============================================================================
-
-FEATURE_STORE_DIR = Path(__file__).resolve().parent / "data" / "feature_store"
-# Raise this when stored rows would come out differently, so old files are ignored.
-FEATURE_STORE_VERSION = 2
-
-
-def historical_feature_store_path(
-    first_training_season: int,
-    target_season: int,
-    lookback_games: int,
-) -> Path:
-    return FEATURE_STORE_DIR / (
-        f"historical_features_{first_training_season}_{target_season}_"
-        f"lb{lookback_games}_v{FEATURE_STORE_VERSION}.parquet"
-    )
-
-
-def rows_before_target(
-    rows: pd.DataFrame,
-    target_season: int,
-    target_week: int,
-) -> pd.DataFrame:
-    if rows.empty:
-        return rows.copy()
-    mask = (
-        (rows["season"] < int(target_season))
-        | ((rows["season"] == int(target_season)) & (rows["week"] < int(target_week)))
-    )
-    return rows.loc[mask].copy().sort_values(
-        ["season", "week", "start_date", "game_id", "is_home"]
-    ).reset_index(drop=True)
-
-
-def load_incremental_historical_features(
-    first_training_season: int,
-    target_season: int,
-    target_week: int,
-    lookback_games: int,
-    progress_callback=None,
-    rebuild: bool = False,
-) -> tuple[pd.DataFrame, Path, int]:
-    """Load shared historical features from Parquet and append missing games."""
-    store_path = historical_feature_store_path(
-        int(first_training_season), int(target_season), int(lookback_games)
-    )
-    store_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if rebuild and store_path.exists():
-        store_path.unlink()
-
-    if store_path.exists():
-        cached = pd.read_parquet(store_path)
-        if not cached.empty:
-            cached["game_id"] = pd.to_numeric(cached["game_id"], errors="coerce")
-            cached = cached.dropna(subset=["game_id"]).copy()
-            cached["game_id"] = cached["game_id"].astype(int)
-        if progress_callback is not None:
-            progress_callback(10, f"Historical features: loaded {len(cached):,} persisted rows from Parquet.")
-    else:
-        cached = pd.DataFrame()
-
-    cached_game_ids = (
-        set(cached["game_id"].astype(int).unique())
-        if not cached.empty and "game_id" in cached.columns
-        else set()
-    )
-
-    pbp, schedule = load_model_data(int(first_training_season), int(target_season))
-    needed = games_before_target(schedule, int(target_season), int(target_week))
-    score_completed = needed["home_score"].notna() & needed["away_score"].notna()
-    completed_mask = needed["completed"].fillna(False).astype(bool) | score_completed
-    needed = needed[
-        completed_mask
-        & (needed["season"] >= int(first_training_season))
-        & score_completed
-    ].copy()
-    needed = needed[needed.apply(is_sec_game, axis=1)]
-    pbp_game_ids = set(pd.to_numeric(pbp["game_id"], errors="coerce").dropna().astype(int))
-    needed = needed[needed["game_id"].isin(pbp_game_ids)]
-    needed_ids = set(pd.to_numeric(needed["game_id"], errors="coerce").dropna().astype(int))
-    missing_ids = needed_ids - cached_game_ids
-
-    appended_rows = 0
-    if missing_ids:
-        if progress_callback is not None:
-            progress_callback(15, f"Historical features: {len(missing_ids):,} new games need feature generation.")
-        new_rows = build_historical_training_rows(
-            first_training_season=int(first_training_season),
-            target_season=int(target_season),
-            target_week=int(target_week),
-            lookback_games=int(lookback_games),
-            progress_callback=progress_callback,
-            exclude_game_ids=cached_game_ids,
-        )
-        appended_rows = len(new_rows)
-        persisted = new_rows.copy() if cached.empty else pd.concat([cached, new_rows], ignore_index=True)
-        persisted = persisted.drop_duplicates(
-            subset=["game_id", "team_id", "is_home"], keep="last"
-        ).sort_values(
-            ["season", "week", "start_date", "game_id", "is_home"]
-        ).reset_index(drop=True)
-        temp_path = store_path.with_suffix(".tmp.parquet")
-        persisted.to_parquet(temp_path, index=False)
-        temp_path.replace(store_path)
-        cached = persisted
-    elif progress_callback is not None:
-        progress_callback(100, "Historical features: Parquet store is already current.")
-
-    training_rows = rows_before_target(cached, int(target_season), int(target_week))
-    if training_rows.empty:
-        raise ValueError("No historical training rows are available in the feature store.")
-    return training_rows, store_path, appended_rows
 
 
 # =============================================================================
@@ -1114,14 +963,13 @@ def get_sec_week_games(schedule: pd.DataFrame, season: int, week: int) -> pd.Dat
 
 def add_current_predictions(
     games: pd.DataFrame,
-    pbp: pd.DataFrame,
+    context: FeatureContext,
     model: RandomForestRegressor,
     season: int,
     week: int,
     lookback_games: int,
 ) -> pd.DataFrame:
     """Build matchup features, then score every team in one model.predict call."""
-    context = make_feature_context(pbp)
     pending = []
     feature_rows = []
 
