@@ -1,7 +1,8 @@
 """Training happens only on request, and a saved model is only used where it is honest to."""
 
-from pathlib import Path
 import io
+from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -348,6 +349,11 @@ class PageTests(Folders):
             page.selectbox[0].set_value(week)
             self.ok(page.run())
             self.assertGreater(len(self.tables(page)[0]), 0)
+            for place in range(3):
+                page.selectbox[1].select_index(place)
+                self.ok(page.run())
+                shares = re.findall(r"([\d.]+)% ", next(c.value for c in page.caption if "simulated games" in c.value))
+                self.assertAlmostEqual(float(shares[0]), float(shares[1]), delta=2.5)
         self.assertEqual((rated.call_count, remote.call_count), (2, 0))
 
 
