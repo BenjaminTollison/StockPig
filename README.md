@@ -4,13 +4,15 @@
   <img src="assets/StockPig-logo.png" alt="StockPig logo" width="160">
 </p>
 
-**StockPig** is a Streamlit-based college football analytics project focused on SEC score prediction, weekly team rankings, and pick'em survival planning.
+**StockPig** is a Streamlit app that predicts NFL and college football scores. The college side covers SEC score prediction, weekly team rankings, and pick'em survival planning.
 
 The name is a combination of **Stockfish**, the chess engine, and **pigskin**.
 
 ## What StockPig Does
 
-StockPig brings several SEC analysis tools into one app:
+StockPig brings these tools into one app:
+
+- **NFL scores**, win chances and score ranges for every week
 
 - **Score prediction** for SEC matchups
 - **Win probabilities** from the model's errors on held-out games
@@ -67,6 +69,21 @@ uv sync --extra torch
 ```
 
 ## Main Tools
+
+### NFL Scores
+
+Predicted scores, win chances and score ranges for every game of an NFL week, regular
+season and playoffs, back to 2010. Pick a past week to see what would have been predicted
+at the time beside the real result.
+
+Each past week is predicted from only the weeks before it, and those errors are the source
+of the win chances. The page shows them beside the betting line and the league average. In the
+2024 to 2026 seasons up to Week 16 (810 games) it was off by 7.5 points a team, against 7.9
+for the league average and 7.2 for the betting line.
+
+Schedules, results, betting lines and plays come from
+[nflverse](https://github.com/nflverse/nflverse-data) and are kept in `data/nflverse/`.
+`nfl_model.py` has the calculations and `nfl_data.py` the downloads.
 
 ### SEC Survival Planner
 

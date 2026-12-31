@@ -13,6 +13,7 @@ import polars as pl
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import cfb_data  # noqa: E402
+import release_files  # noqa: E402
 
 DURING_2026 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 AFTER_2026 = datetime(2027, 3, 1, tzinfo=timezone.utc)
@@ -55,8 +56,8 @@ class CacheTests(unittest.TestCase):
         )
         for patch in (
             mock.patch.object(cfb_data, "CACHE_DIR", self.folder),
-            mock.patch.object(cfb_data, "_remote_file", self.remote),
-            mock.patch.object(cfb_data, "_fetch", self.fetch),
+            mock.patch.object(release_files, "_remote_file", self.remote),
+            mock.patch.object(release_files, "_fetch", self.fetch),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -90,7 +91,7 @@ class CacheTests(unittest.TestCase):
     def test_offline_uses_the_saved_copy_but_never_hides_a_first_failure(self):
         self.get(2026, DURING_2026)
         self.remote.side_effect = OSError("offline")
-        with self.assertLogs(cfb_data.log, logging.WARNING):
+        with self.assertLogs(release_files.log, logging.WARNING):
             self.assertEqual(self.get(2026, DURING_2026), "one")
         with self.assertRaises(OSError):
             self.get(2024, DURING_2026)
@@ -100,7 +101,7 @@ class CacheTests(unittest.TestCase):
         self.version["etag"] = "two"
         good = self.fetch.side_effect
         self.fetch.side_effect = OSError("dropped")
-        with self.assertLogs(cfb_data.log, logging.WARNING):
+        with self.assertLogs(release_files.log, logging.WARNING):
             self.assertEqual(self.get(2026, DURING_2026), "one")
         self.fetch.side_effect = good
         self.assertEqual(self.get(2026, DURING_2026), "two")
@@ -132,7 +133,7 @@ class CacheTests(unittest.TestCase):
     def test_withdrawn_file_keeps_the_saved_copy_and_says_so(self):
         self.get(2026, DURING_2026)
         self.remote.side_effect = lambda url: None
-        with self.assertLogs(cfb_data.log, logging.WARNING):
+        with self.assertLogs(release_files.log, logging.WARNING):
             self.assertEqual(self.get(2026, DURING_2026), "one")
 
 

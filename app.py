@@ -10,7 +10,15 @@ pages = {
         ),
     ],
 
-    "SEC Pickem Tools": [
+    "NFL": [
+        st.Page(
+            "pages/nfl_scores.py",
+            title="NFL Scores",
+            icon="🏈",
+        ),
+    ],
+
+    "College": [
         st.Page(
             "pages/predictor_model.py",
             title="Score Predictor",
