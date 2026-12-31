@@ -104,9 +104,35 @@ def score_percentile(scores, percentile: int) -> float:
     Always one of the listed scores: interpolating between two of them would invent
     a score that no held-out game produced.
     """
-    ordered = np.sort(np.asarray(scores), axis=None)
-    rank = math.ceil(ordered.size * int(percentile) / 100)
-    return float(ordered[max(rank, 1) - 1])
+    return float(score_percentiles(np.asarray(scores).reshape(1, -1), percentile)[0])
+
+
+def score_percentiles(scores: np.ndarray, percentile: int) -> np.ndarray:
+    """score_percentile() for many games. ``scores`` has one row per game."""
+    count = scores.shape[-1]
+    place = max(math.ceil(count * int(percentile) / 100), 1) - 1
+    return np.partition(scores, place, axis=-1)[..., place]
+
+
+def chances_and_ranges(expected_home, expected_away, home_errors, away_errors, past) -> np.ndarray:
+    """Win chances and 80% ranges for many games, one row each.
+
+    Each game uses only the first ``past`` errors, so a past game can be judged by what
+    was known before it. Columns: home and away chances, with equal scores split between
+    them, then home low, home high, away low and away high.
+    """
+    expected_home, expected_away, past = map(np.asarray, (expected_home, expected_away, past))
+    out = np.empty((len(past), 6))
+    for count in np.unique(past):
+        now = past == count
+        home = _scores(expected_home[now, None], home_errors[:count])
+        away = _scores(expected_away[now, None], away_errors[:count])
+        home_win, away_win, tie = game_probabilities_batch(home, away)
+        out[now] = np.column_stack([
+            home_win + tie / 2, away_win + tie / 2,
+            *(score_percentiles(scores, q) for scores in (home, away) for q in (10, 90)),
+        ])
+    return out
 
 
 def precision_note(paired_residuals, all_residuals) -> str:

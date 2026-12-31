@@ -1,0 +1,18 @@
+namespace native
+
+// The shared library Python loads (blood_stats.py). Arrays are lent by the caller, not copied.
+
+@export("stockpig_form")
+pub fn form(team: [u32], known: [u8], played: [f64], weights: [f64], teams: u64, minimum: u64, mut out: [f64]) {
+    stats.form(team, known, played, weights, teams, minimum, mut out)
+}
+
+@export("stockpig_ratings")
+pub fn ratings(order: [i64], home: [f64], team: [u32], opponent: [u32], points: [f64], target: i64, penalty: f64, half_life: f64, mut out: [f64], mut solution: [f64]) {
+    stats.ratings(order, home, team, opponent, points, target, penalty, half_life, mut out, mut solution)
+}
+
+@export("stockpig_chances")
+pub fn chances(expected_home: [f64], expected_away: [f64], error_home: [f64], error_away: [f64], past: [u32], mut out: [f64]) {
+    stats.chances(expected_home, expected_away, error_home, error_away, past, mut out)
+}

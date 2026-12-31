@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 import nfl_data
+import blood_stats
 import nfl_model
 import score_outcomes
 
@@ -261,6 +262,10 @@ st.markdown(
     "- Source: [nflverse](https://github.com/nflverse/nflverse-data)"
 )
 full_table(
-    pd.DataFrame({"Step": list(result.seconds), "Seconds (Python)": list(result.seconds.values())}),
-    **{"Seconds (Python)": "%.3f"},
+    pd.DataFrame({"Step": list(result.seconds), "Seconds": list(result.seconds.values())}),
+    **{"Seconds": "%.3f"},
+)
+st.caption(
+    "Team form, ratings and win chances ran in Blood; the rest in Python." if blood_stats.available()
+    else "Everything ran in Python. Building the Blood library speeds up some steps: see the README."
 )

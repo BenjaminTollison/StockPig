@@ -1,0 +1,184 @@
+namespace stats
+
+// The per-team calculations behind the predictions: nfl_model.py and score_outcomes.py are
+// the references. Tables are flat, one row after another, and NaN means "not known".
+
+/// Weighted averages of each row's team's games before that row, newest counting most.
+/// `weights` starts at the newest game; `played` and `out` have `width` columns. Rows whose team
+/// has fewer than `minimum` earlier games are left as they are.
+pub fn form(team: [u32], known: [u8], played: [f64], weights: [f64], teams: u64, minimum: u64, mut out: [f64]) {
+    if team.is_empty() {
+        return
+    }
+    let width = played.len() / team.len()
+    let games: Vec<Vec<u64>> = []
+    for _ in 0..teams {
+        games.push([])
+    }
+    for row in 0..team.len() {
+        let t = team[row].to_u64()
+        let count = games[t].len()
+        if count >= minimum {
+            let used = std.num.min(count, weights.len())
+            let total: f64 = 0.0
+            for back in 0..used {
+                total += weights[back]
+            }
+            for c in 0..width {
+                out[row * width + c] = 0.0
+            }
+            for back in 0..used {
+                let from = games[t][count - 1 - back] * width
+                let share = weights[back] / total
+                for c in 0..width {
+                    out[row * width + c] += share * played[from + c]
+                }
+            }
+        }
+        if known[row] != 0 {
+            games[t].push(row)
+        }
+    }
+}
+
+/// Solves a symmetric positive-definite system in place (Cholesky). `a` is size * size.
+priv fn solve(mut a: Vec<f64>, mut b: Vec<f64>) {
+    let n = b.len()
+    for i in 0..n {
+        for j in 0..i + 1 {
+            let sum = a[i * n + j]
+            for k in 0..j {
+                sum -= a[i * n + k] * a[j * n + k]
+            }
+            a[i * n + j] = if i == j { sum.sqrt() } else { sum / a[j * n + j] }
+        }
+    }
+    for i in 0..n {
+        for k in 0..i {
+            b[i] -= a[i * n + k] * b[k]
+        }
+        b[i] = b[i] / a[i * n + i]
+    }
+    for back in 0..n {
+        let i = n - 1 - back
+        for k in i + 1..n {
+            b[i] -= a[k * n + i] * b[k]
+        }
+        b[i] = b[i] / a[i * n + i]
+    }
+}
+
+/// Opponent-adjusted ratings: before every week, fits points = average + home field + team's
+/// attack + opponent's defence to earlier games. Rows are in playing order. `solution` ends as
+/// the fit entering the target week: average, home, attacks, defences.
+pub fn ratings(order: [i64], home: [f64], team: [u32], opponent: [u32], points: [f64], target: i64, penalty: f64, half_life: f64, mut out: [f64], mut solution: [f64]) {
+    let size = solution.len()
+    let teams = (size - 2) / 2
+    let square: Vec<f64> = Vec.filled(size * size, 0.0)
+    let side: Vec<f64> = Vec.filled(size, 0.0)
+    let known: u64 = 0
+    // Rows before `added` are already in the sums.
+    let added: u64 = 0
+    let start: u64 = 0
+    let before: i64 = 0
+    while start < order.len() {
+        let week = std.num.min(order[start], target)
+        let end = start
+        while end < order.len() && std.num.min(order[end], target) == week {
+            end += 1
+        }
+        if start > 0 {
+            // Every earlier game counts for a bit less each week.
+            let fade = std.f64.pow(0.5, (week - before).to_f64() / half_life)
+            for i in 0..square.len() {
+                square[i] = square[i] * fade
+            }
+            for i in 0..size {
+                side[i] = side[i] * fade
+            }
+            while added < start {
+                if !points[added].is_nan() {
+                    let at: Vec<u64> = [0, 1, 2 + team[added].to_u64(), 2 + teams + opponent[added].to_u64()]
+                    let x: Vec<f64> = [1.0, home[added], 1.0, 1.0]
+                    for i in 0..4 {
+                        side[at[i]] += fade * x[i] * points[added]
+                        for j in 0..4 {
+                            square[at[i] * size + at[j]] += fade * x[i] * x[j]
+                        }
+                    }
+                    known += 1
+                }
+                added += 1
+            }
+        }
+        before = week
+        if known >= 2 * teams {
+            let a = square.clone()
+            let b = side.clone()
+            a[size + 1] += 1.0
+            for i in 2..size {
+                a[i * size + i] += penalty
+            }
+            solve(mut a, mut b)
+            for i in 0..size {
+                solution[i] = b[i]
+            }
+            for row in start..end {
+                out[row] = b[0] + b[1] * home[row] + b[2 + team[row].to_u64()] + b[2 + teams + opponent[row].to_u64()]
+            }
+        }
+        start = end
+    }
+}
+
+/// No football score comes near this; a higher one stops the call rather than being cut down.
+const TOP_SCORE: u64 = 1000
+
+/// Rounded half to even, never below zero.
+priv fn final_score(points: f64) -> u64 { std.f64.max(points.round_ties_even(), 0.0).to_u64() }
+
+/// The value at a place in sorted order, from counts of whole scores.
+priv fn at_rank(counts: Vec<u64>, rank: u64) -> f64 {
+    let seen: u64 = 0
+    for score in 0..counts.len() {
+        seen += counts[score]
+        if seen >= rank {
+            return score.to_f64()
+        }
+    }
+    0.0
+}
+
+/// Win chances and 80% ranges for many games. Each game is judged by the first `past[game]`
+/// errors. `out` holds six columns: home and away chances (equal scores split between them),
+/// home low and high, away low and high.
+pub fn chances(expected_home: [f64], expected_away: [f64], error_home: [f64], error_away: [f64], past: [u32], mut out: [f64]) {
+    for g in 0..past.len() {
+        let n = past[g].to_u64()
+        let home_counts: Vec<u64> = Vec.filled(TOP_SCORE + 1, 0)
+        let away_counts: Vec<u64> = Vec.filled(TOP_SCORE + 1, 0)
+        let wins: u64 = 0
+        let losses: u64 = 0
+        for i in 0..n {
+            let home = final_score(expected_home[g] + error_home[i])
+            let away = final_score(expected_away[g] + error_away[i])
+            home_counts[home] += 1
+            away_counts[away] += 1
+            if home > away {
+                wins += 1
+            } else if away > home {
+                losses += 1
+            }
+        }
+        let low = std.num.max((n * 10 + 99) / 100, 1)
+        let high = std.num.max((n * 90 + 99) / 100, 1)
+        let half_tie = (n - wins - losses).to_f64() / n.to_f64() / 2.0
+        let at = g * 6
+        out[at] = wins.to_f64() / n.to_f64() + half_tie
+        out[at + 1] = losses.to_f64() / n.to_f64() + half_tie
+        out[at + 2] = at_rank(home_counts, low)
+        out[at + 3] = at_rank(home_counts, high)
+        out[at + 4] = at_rank(away_counts, low)
+        out[at + 5] = at_rank(away_counts, high)
+    }
+}

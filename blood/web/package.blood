@@ -1,0 +1,6 @@
+Package {
+    name: "web"
+    caps: []
+    deps: [Dep { name: "planner" }]
+    ffi: Ffi { symbols: ["stockpig_plan", "stockpig_game"] }
+}

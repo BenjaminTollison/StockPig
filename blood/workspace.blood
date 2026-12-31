@@ -1,0 +1,4 @@
+Workspace {
+    members: ["planner", "web", "stats", "native"]
+    toolchain: "0.0.28"
+}

@@ -1,0 +1,21 @@
+namespace web
+
+// The WebAssembly module the phone app runs. Each call takes a JSON request and writes a JSON reply
+// into the caller's buffer.
+
+/// Copies the reply out. Returns its length; if that's more than `out` holds, nothing was written.
+priv fn deliver(reply: std.bytes.Bytes, mut out: [u8]) -> u64 {
+    let bytes = reply.view_of()
+    if bytes.len() <= out.len() {
+        for i in 0..bytes.len() {
+            out[i] = bytes[i]
+        }
+    }
+    bytes.len()
+}
+
+@export("stockpig_plan")
+pub fn plan(body: [u8], mut out: [u8]) -> u64 { deliver(planner.plan(body), mut out) }
+
+@export("stockpig_game")
+pub fn game(body: [u8], mut out: [u8]) -> u64 { deliver(planner.game(body), mut out) }

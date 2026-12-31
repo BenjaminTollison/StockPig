@@ -1,0 +1,6 @@
+Package {
+    name: "native"
+    caps: []
+    deps: [Dep { name: "stats" }]
+    ffi: Ffi { symbols: ["stockpig_form", "stockpig_ratings", "stockpig_chances"] }
+}

@@ -22,6 +22,8 @@ SETTINGS_DIR = Path(__file__).resolve().parent / "data" / "settings"
 # Plans whose log-probabilities differ by less than this are equally good; the rest
 # is floating-point noise.
 TIE_TOLERANCE = 1e-9
+# Floating-point noise in one total.
+NOISE = 1e-12
 # A 0% chance counts as this while comparing plans, so that a plan needing one is still
 # listed (worst of all, and reported as 0%) and the rest of its picks stay sensible.
 MIN_PROBABILITY = 1e-9
@@ -128,35 +130,42 @@ class _Season:
                 self.gain[[slot == week for slot in self.slots], team] = chance
         self.teams = teams
 
-    def best(self, gain: np.ndarray) -> float:
-        """The best total for this table, or -inf if some pick can't be made."""
-        if self.rules.once_only:
-            try:
-                rows, columns = linear_sum_assignment(gain, maximize=True)
-            except ValueError:
-                return -math.inf
-            if len(rows) < len(self.slots):
-                return -math.inf
-        else:
-            columns = np.empty(len(self.slots), dtype=int)
-            for slot, week in enumerate(self.slots):
-                row = gain[slot].copy()
-                if slot and self.slots[slot - 1] == week:
-                    row[columns[slot - 1]] = -np.inf
-                columns[slot] = int(row.argmax())
-                if not np.isfinite(row[columns[slot]]):
-                    return -math.inf
+    def best(self, gain: np.ndarray, floor: float = -math.inf, enough: float = math.inf) -> float:
+        """The best total for this table, or -inf if some pick can't be made or it is below ``floor``.
+
+        A total of ``enough`` or more is returned as soon as one is found, best or not.
+        """
+        try:
+            rows, columns = linear_sum_assignment(gain, maximize=True)
+        except ValueError:
+            return -math.inf
+        if len(rows) < len(self.slots):
+            return -math.inf
+        bound = float(gain[rows, columns].sum())
+        if bound < floor:
+            return -math.inf
         # Two picks can't be the two sides of one game: try again without each side.
         for slot in range(1, len(self.slots)):
             week, one, two = self.slots[slot], columns[slot - 1], columns[slot]
             if self.slots[slot - 1] == week and self.game[week, one] == self.game[week, two]:
-                totals = []
+                # Nothing below here can beat the bound, so reaching it ends the search.
+                enough = min(enough, bound - NOISE)
+                total = -math.inf
                 for team in (one, two):
                     without = gain.copy()
                     without[slot - 1:slot + 1, team] = -np.inf
-                    totals.append(self.best(without))
-                return max(totals)
-        return float(gain[np.arange(len(columns)), columns].sum())
+                    total = max(total, self.best(without, max(floor, total + NOISE), enough))
+                    if total >= enough:
+                        break
+                return total
+        return bound
+
+    def legal(self, week: int) -> list[tuple[int, ...]]:
+        """Every way to fill this week, likeliest teams first and equal ones by name."""
+        return [
+            choice for choice in combinations(self.choices[week], self.rules.picks(week))
+            if len({self.game[week, team] for team in choice}) == len(choice)
+        ]
 
     def fix(self, gain: np.ndarray, week: int, teams: tuple[int, ...]) -> np.ndarray:
         """The same table with this week's picks decided."""
@@ -185,25 +194,33 @@ def optimize_plan(
     if not weeks:
         return 1.0, []
 
+    impossible = (
+        f"No complete pick plan exists through Week {weeks[-1]}. A week may not have "
+        "enough unused teams playing, or its games may already be over."
+    )
     season = _Season(probabilities, rules, weeks, set(used_team_ids))
     gain = season.gain
-    target = season.best(gain) if gain.shape[1] else -math.inf
-    if not math.isfinite(target):
-        raise ValueError(
-            f"No complete pick plan exists through Week {weeks[-1]}. A week may not have "
-            "enough unused teams playing, or its games may already be over."
-        )
+    target = season.best(gain) if rules.once_only and gain.shape[1] else -math.inf
+    if rules.once_only and not math.isfinite(target):
+        raise ValueError(impossible)
 
     plan = []
     for week in weeks:
-        for choice in combinations(season.choices[week], rules.picks(week)):
-            if len({season.game[week, team] for team in choice}) < len(choice):
-                continue
-            fixed = season.fix(gain, week, choice)
-            if season.best(fixed) >= target - TIE_TOLERANCE:
-                gain = fixed
-                plan.append((week, tuple(sorted(season.teams[team] for team in choice))))
-                break
+        choices = season.legal(week)
+        if rules.once_only:
+            for choice in choices:
+                fixed = season.fix(gain, week, choice)
+                if season.best(fixed, target - TIE_TOLERANCE, target - TIE_TOLERANCE) > -math.inf:
+                    gain = fixed
+                    break
+        else:
+            # Weeks don't affect each other when teams can be used again.
+            slot = season.slots.index(week)
+            totals = [sum(gain[slot, team] for team in choice) for choice in choices]
+            if not totals:
+                raise ValueError(impossible)
+            choice = choices[next(i for i, t in enumerate(totals) if t >= max(totals) - TIE_TOLERANCE)]
+        plan.append((week, tuple(sorted(season.teams[team] for team in choice))))
     chance = probabilities.sort_values("win_probability").set_index(["week", "team_id"])["win_probability"]
     chance = chance[~chance.index.duplicated(keep="last")]
     return float(math.prod(chance[week, team] for week, teams in plan for team in teams)), plan

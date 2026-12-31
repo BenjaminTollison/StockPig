@@ -1,0 +1,275 @@
+namespace planner
+
+// The app's two calls. `plan` takes a week's data plus the person's choices (used teams, goal week,
+// league rules) and answers with everything that depends on them; `game` gives one game's score
+// distribution. Replies are {"ok": bool, "data": ...}.
+//
+// plan request:
+//   start_week, goal_week, last_week, double_weeks: [week], once_only: bool
+//   teams: [team id], used: [team id]. A week's two picks are listed in the order of `teams`.
+//   games: [{week, game_id, home_id, away_id, home, away, neutral, expected_home, expected_away}]
+//   residuals: {paired: [[home, away]], all: [error]}
+// game request: {expected_home, expected_away, residuals}
+//
+// Numbers in the reply are not rounded. A plan is null when no legal one exists.
+
+const MAX_TEAMS: u64 = 64
+const MAX_GAMES: u64 = 1000
+const MAX_ERRORS: u64 = 5000
+const MAX_WEEKS: u64 = 30
+
+struct Request {
+    start_week: u64
+    goal_week: u64
+    last_week: u64
+    rules: Rules
+    teams: Vec<str>
+    /// Whether each of `teams` has been used.
+    used: Vec<bool>
+    games: Vec<Game>
+    errors: Errors
+}
+
+priv fn refuse<T>(message: str) -> T fails { Refused } { fail Refused { message: message.clone() } }
+
+priv fn whole_numbers(list: std.json.Cursor) -> Vec<u64> fails { std.json.Bad } {
+    let out: Vec<u64> = []
+    let items = list
+    while items.next_elem()? is .Some(x) {
+        out.push(x.as_u64()?)
+    }
+    out
+}
+
+/// A finite number small enough to be football points.
+priv fn points(c: std.json.Cursor) -> f64 fails { Refused, std.json.Bad } {
+    let x = c.as_f64()?
+    if !x.is_finite() || x.abs() > 1000.0 {
+        refuse<()>("Scores and errors must be ordinary point values")?
+    }
+    x
+}
+
+priv fn read_errors(residuals: std.json.Cursor) -> Errors fails { Refused, std.json.Bad } {
+    let home: Vec<f64> = []
+    let away: Vec<f64> = []
+    let pairs = residuals.field("paired")?
+    while pairs.next_elem()? is .Some(pair) {
+        home.push(points(pair.index(0)?)?)
+        away.push(points(pair.index(1)?)?)
+    }
+    let every: Vec<f64> = []
+    let singles = residuals.field("all")?
+    while singles.next_elem()? is .Some(x) {
+        every.push(points(x)?)
+    }
+    if home.len() > MAX_ERRORS || (home.len() < MIN_PAIRED_GAMES && every.len() > 200) {
+        refuse<()>("There are too many residuals")?
+    }
+    Errors.new(home, away, every)?
+}
+
+priv fn position(teams: Vec<str>, id: str) -> Option<u64> {
+    for t in 0..teams.len() {
+        if teams[t] == id {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+priv fn read(text: [u8]) -> Request fails { Refused, std.json.Bad } {
+    let body = std.json.Cursor.new(text)
+    let start_week = body.field("start_week")?.as_u64()?
+    let goal_week = body.field("goal_week")?.as_u64()?
+    let last_week = body.field("last_week")?.as_u64()?
+    if start_week > goal_week || goal_week > last_week || last_week > 100 || last_week - start_week >= MAX_WEEKS {
+        refuse<()>("Weeks must run from start_week to goal_week to last_week")?
+    }
+    let teams: Vec<str> = []
+    let ids = body.field("teams")?
+    while ids.next_elem()? is .Some(id) {
+        teams.push(id.as_str()?)
+    }
+    if teams.is_empty() || teams.len() > MAX_TEAMS {
+        refuse<()>("teams must list 1 to $MAX_TEAMS teams")?
+    }
+    let used: Vec<bool> = Vec.filled(teams.len(), false)
+    let taken = body.field("used")?
+    while taken.next_elem()? is .Some(id) {
+        if position(teams, id.as_str()?) is .Some(t) {
+            used[t] = true
+        } else {
+            refuse<()>("Used team ${id.as_str()?} isn't in the league")?
+        }
+    }
+
+    let games: Vec<Game> = []
+    let ids_seen: Set<str> = Set.new<str>()
+    let list = body.field("games")?
+    while list.next_elem()? is .Some(g) {
+        if games.len() == MAX_GAMES {
+            refuse<()>("There are too many games")?
+        }
+        let game = Game {
+            week: g.field("week")?.as_u64()?
+            id: g.field("game_id")?.as_str()?
+            home: position(teams, g.field("home_id")?.as_str()?)
+            away: position(teams, g.field("away_id")?.as_str()?)
+            home_name: g.field("home")?.as_str()?
+            away_name: g.field("away")?.as_str()?
+            neutral: g.bool_or("neutral", false)?
+            expected_home: points(g.field("expected_home")?)?
+            expected_away: points(g.field("expected_away")?)?
+        }
+        if g.field("home_id")?.as_str()? == g.field("away_id")?.as_str()? {
+            refuse<()>("Game ${game.id} has the same team twice")?
+        }
+        // Games are told apart by position, so one listed twice could be picked from both sides.
+        if ids_seen.contains(game.id) {
+            refuse<()>("Game ${game.id} is listed twice")?
+        }
+        ids_seen.insert(game.id.clone())
+        games.push(move game)
+    }
+    Request {
+        start_week
+        goal_week
+        last_week
+        rules: Rules {
+            double_weeks: whole_numbers(body.field("double_weeks")?)?
+            once_only: body.field("once_only")?.as_bool()?
+        }
+        teams: move teams
+        used: move used
+        games: move games
+        errors: read_errors(body.field("residuals")?)?
+    }
+}
+
+priv fn comma(mut out: std.bytes.Bytes, i: u64) {
+    if i > 0 {
+        out.push_byte(',')
+    }
+}
+
+priv fn push_side(mut out: std.bytes.Bytes, r: Request, s: Side) {
+    let g = r.games[s.game]
+    let own = if s.is_home { g.expected_home } else { g.expected_away }
+    let other = if s.is_home { g.expected_away } else { g.expected_home }
+    let place: str = if g.neutral { "Neutral" } else if s.is_home { "Home" } else { "Away" }
+    out.push_str("{\"week\":${s.week},\"team_id\":${std.json.encode(r.teams[s.team])},\"team\":${std.json.encode(s.name(r.games))}")
+    out.push_str(",\"opponent\":${std.json.encode(s.opponent(r.games))},\"location\":\"$place\",\"game_id\":${std.json.encode(g.id)}")
+    out.push_str(",\"win_probability\":${std.json.encode(s.chance)},\"expected_points\":${std.json.encode(own)}")
+    out.push_str(",\"opponent_expected_points\":${std.json.encode(other)}}")
+}
+
+/// recommendation_table: each week's picks and the running chance of having survived.
+priv fn push_plan(mut out: std.bytes.Bytes, r: Request, all: Vec<Side>, chosen: Option<(f64, Vec<Pick>)>) {
+    let .Some(found) = chosen else {
+        out.push_str("null")
+        return
+    }
+    out.push_str("{\"survival\":${std.json.encode(found.0)},\"weeks\":[")
+    let alive: f64 = 1.0
+    for w in 0..found.1.len() {
+        comma(mut out, w)
+        let pick = found.1[w]
+        let week_chance: f64 = 1.0
+        out.push_str("{\"week\":${pick.week},\"picks\":[")
+        for p in 0..pick.sides.len() {
+            comma(mut out, p)
+            week_chance = week_chance * all[pick.sides[p]].chance
+            push_side(mut out, r, all[pick.sides[p]])
+        }
+        alive = alive * week_chance
+        out.push_str("],\"week_survival\":${std.json.encode(week_chance)},\"cumulative_survival\":${std.json.encode(alive)}}")
+    }
+    out.push_str("]}")
+}
+
+priv fn push_team(mut out: std.bytes.Bytes, chance: f64, expected: f64, outcomes: Vec<u64>) {
+    out.push_str("{\"win_probability\":${std.json.encode(chance)},\"expected\":${std.json.encode(expected)}")
+    out.push_str(",\"p10\":${percentile(outcomes, 10)},\"p90\":${percentile(outcomes, 90)}}")
+}
+
+/// Both teams' win chances, expected scores and 80% ranges, without the closing brace.
+priv fn push_game(mut out: std.bytes.Bytes, expected_home: f64, expected_away: f64, errors: Errors) -> (Vec<u64>, Vec<u64>) {
+    let home = scores(expected_home, errors.home)
+    let away = scores(expected_away, errors.away)
+    let (home_chance, away_chance) = win_chances(home, away)
+    out.push_str("{\"home\":")
+    push_team(mut out, home_chance, expected_home, home)
+    out.push_str(",\"away\":")
+    push_team(mut out, away_chance, expected_away, away)
+    (home, away)
+}
+
+priv fn write_plan(text: [u8]) -> std.bytes.Bytes fails { Refused, std.json.Bad } {
+    let r = read(text)?
+    let all = sides(r.games, r.errors)
+    let season = best_plan(all, r.teams.len(), r.rules, r.start_week, r.last_week, r.used)
+    let goal = best_plan(all, r.teams.len(), r.rules, r.start_week, r.goal_week, r.used)
+
+    let out = std.bytes.Bytes.with_capacity(65536)
+    out.push_str("{\"ok\":true,\"data\":{\"probabilities\":[")
+    for i in 0..all.len() {
+        comma(mut out, i)
+        push_side(mut out, r, all[i])
+    }
+    out.push_str("],\"season\":")
+    push_plan(mut out, r, all, season)
+    out.push_str(",\"goal\":")
+    push_plan(mut out, r, all, goal)
+    // Every game of the first week.
+    out.push_str(",\"scores\":[")
+    let count: u64 = 0
+    for g in r.games {
+        if g.week == r.start_week {
+            comma(mut out, count)
+            count += 1
+            out.push_str("{\"game_id\":${std.json.encode(g.id)},\"teams\":")
+            let _ = push_game(mut out, g.expected_home, g.expected_away, r.errors)
+            out.push_str("}}")
+        }
+    }
+    out.push_str("]}}")
+    out
+}
+
+priv fn write_game(text: [u8]) -> std.bytes.Bytes fails { Refused, std.json.Bad } {
+    let body = std.json.Cursor.new(text)
+    let errors = read_errors(body.field("residuals")?)?
+    let out = std.bytes.Bytes.with_capacity(8192)
+    out.push_str("{\"ok\":true,\"data\":")
+    let (home, away) = push_game(mut out, points(body.field("expected_home")?)?, points(body.field("expected_away")?)?, errors)
+    // [score, chance the home team scores it, chance the away team does]
+    out.push_str(",\"scores\":[")
+    let bars = distributions(home, away)
+    for i in 0..bars.len() {
+        comma(mut out, i)
+        out.push_str("[${bars[i].score},${std.json.encode(bars[i].first)},${std.json.encode(bars[i].second)}]")
+    }
+    out.push_str("]}}")
+    out
+}
+
+priv fn refusal(message: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"ok\":false,\"data\":{\"error\":${std.json.encode(message)}}}")
+    out
+}
+
+pub fn plan(body: [u8]) -> std.bytes.Bytes {
+    write_plan(body) catch {
+        Refused { message } => refusal(message)
+        std.json.Bad { .. } => refusal("The request isn't valid")
+    }
+}
+
+pub fn game(body: [u8]) -> std.bytes.Bytes {
+    write_game(body) catch {
+        Refused { message } => refusal(message)
+        std.json.Bad { .. } => refusal("The request isn't valid")
+    }
+}

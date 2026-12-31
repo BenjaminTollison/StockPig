@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
+import blood_stats
 import score_outcomes
 
 # Chosen by walk-forward error on 2023-2025. An earlier, rougher comparison (ridge against
@@ -202,9 +203,9 @@ def team_games(games: pd.DataFrame, sums: pd.DataFrame, season: int, week: int) 
     return rows
 
 
-def _rates(sums: np.ndarray, offence: bool) -> list[float]:
-    plays, epa, passes, pass_epa, rushes, rush_epa, gained, turnovers, sacks = sums
-    passes_or_one, rushes_or_one = max(passes, 1e-9), max(rushes, 1e-9)
+def _rates(sums: np.ndarray, offence: bool) -> list[np.ndarray]:
+    plays, epa, passes, pass_epa, rushes, rush_epa, gained, turnovers, sacks = sums.T
+    passes_or_one, rushes_or_one = np.maximum(passes, 1e-9), np.maximum(rushes, 1e-9)
     return [
         epa / plays,
         pass_epa / passes_or_one,
@@ -215,30 +216,75 @@ def _rates(sums: np.ndarray, offence: bool) -> list[float]:
     ]
 
 
+def _past_average(team, known, played, weights, minimum: int) -> np.ndarray:
+    """Weighted averages of each row's team's earlier games, ``weights`` starting at the newest.
+
+    Rows are in playing order. NaN where a team has fewer than ``minimum`` earlier games.
+    """
+    # The extra row at the end is an empty game.
+    empty, length = len(team), len(weights)
+    padded = np.vstack([np.where(known[:, None], played, 0.0), np.zeros(played.shape[1])])
+    recent = np.full((empty, length), empty)
+    for number in np.unique(team):
+        indexes = np.flatnonzero(team == number)
+        games = np.r_[indexes[known[indexes]], empty]
+        before = np.cumsum(known[indexes]) - known[indexes]
+        back = before[:, None] - 1 - np.arange(length)
+        recent[indexes] = np.where(back >= 0, games[np.maximum(back, 0)], empty)
+    there = recent < empty
+    enough = there.sum(axis=1) >= minimum
+    share = (there * weights)[enough]
+    out = np.full(played.shape, np.nan)
+    out[enough] = np.einsum("rg,rgc->rc", share / share.sum(axis=1, keepdims=True), padded[recent[enough]])
+    return out
+
+
 def recent_form(rows: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     """Each row's own offence and own defence before that game, newest games counting most."""
-    own = rows[["o_" + name for name in SUMS]].to_numpy(float)
-    faced = rows[["d_" + name for name in SUMS]].to_numpy(float)
-    points = rows["points"].to_numpy(float)
-    allowed = rows["allowed"].to_numpy(float)
-    known = ~np.isnan(points) & ~np.isnan(own[:, 0]) & ~np.isnan(faced[:, 0])
-    offence = np.full((len(rows), len(OFFENCE)), np.nan)
-    defence = np.full((len(rows), len(DEFENCE)), np.nan)
+    columns = [side + name for side in ("o_", "d_") for name in SUMS] + ["points", "allowed"]
+    average = (blood_stats.form if blood_stats.available() else _past_average)(
+        np.unique(rows["team"].to_numpy(str), return_inverse=True)[1],
+        rows[["points", "o_plays", "d_plays"]].notna().all(axis=1).to_numpy(),
+        rows[columns].to_numpy(float),
+        0.5 ** (np.arange(HISTORY_GAMES) / HALF_LIFE_GAMES),
+        MIN_HISTORY_GAMES,
+    )
+    mine, theirs = average[:, :len(SUMS)], average[:, len(SUMS):2 * len(SUMS)]
+    return (
+        np.column_stack([*_rates(mine, True), average[:, -2], mine[:, 0]]),
+        np.column_stack([*_rates(theirs, False), average[:, -1]]),
+    )
 
-    # Rows are in playing order, so a team's earlier rows are its earlier games.
-    for indexes in rows.groupby("team", sort=False).indices.values():
-        played: list[int] = []
-        for row in indexes:
-            if len(played) >= MIN_HISTORY_GAMES:
-                recent = np.array(played[-HISTORY_GAMES:])
-                weights = 0.5 ** (np.arange(len(recent))[::-1] / HALF_LIFE_GAMES)
-                weights /= weights.sum()
-                mine, theirs = weights @ own[recent], weights @ faced[recent]
-                offence[row] = [*_rates(mine, True), weights @ points[recent], mine[0]]
-                defence[row] = [*_rates(theirs, False), weights @ allowed[recent]]
-            if known[row]:
-                played.append(row)
-    return offence, defence
+
+def _weekly_ratings(order, home, team, opponent, points, teams: int, target: int, penalty: float, half_life: float):
+    n, size = len(order), 2 + 2 * teams
+    # Each row's four non-zero columns: average, home field, attack, opponent's defence.
+    columns = np.column_stack([np.zeros(n, int), np.ones(n, int), 2 + team, 2 + teams + opponent])
+    values = np.ones((n, 4))
+    values[:, 1] = home
+    pull = np.diag(np.r_[0.0, 1.0, np.full(size - 2, penalty)])
+    # Everything from the target week on is rated as of the target week.
+    asof = np.minimum(order, target)
+    ratings, solution = np.full(n, np.nan), np.zeros(size)
+    # The weighted sums behind the fit fade by a constant factor each week, so each week
+    # only adds its own games.
+    square, side, known, before = np.zeros((size, size)), np.zeros(size), 0, None
+    for week in np.unique(asof):
+        if before is not None:
+            fresh = np.flatnonzero((asof == before) & ~np.isnan(points))
+            fade = 0.5 ** ((week - before) / half_life)
+            at, x = columns[fresh], values[fresh]
+            np.add.at(square, (at[:, :, None], at[:, None, :]), x[:, :, None] * x[:, None, :])
+            np.add.at(side, at, x * points[fresh, None])
+            square *= fade
+            side *= fade
+            known += len(fresh)
+        before = week
+        if known >= 2 * teams:
+            solution = np.linalg.solve(square + pull, side)
+            now = asof == week
+            ratings[now] = (values[now] * solution[columns[now]]).sum(axis=1)
+    return ratings, solution
 
 
 def scoring_ratings(rows: pd.DataFrame, target: int) -> tuple[np.ndarray, pd.DataFrame]:
@@ -248,31 +294,13 @@ def scoring_ratings(rows: pd.DataFrame, target: int) -> tuple[np.ndarray, pd.Dat
     opponent's defence to earlier games, with recent weeks counting most.
     Also returns the attack and defence ratings entering the target week.
     """
-    teams = sorted(set(rows["team"]) | set(rows["opponent"]))
-    place = {team: number for number, team in enumerate(teams)}
-    n, size = len(rows), 2 + 2 * len(teams)
-    design = np.zeros((n, size))
-    design[:, 0] = 1.0
-    design[:, 1] = rows["home"]
-    design[np.arange(n), 2 + rows["team"].map(place).to_numpy()] = 1.0
-    design[np.arange(n), 2 + len(teams) + rows["opponent"].map(place).to_numpy()] = 1.0
-    penalty = np.diag(np.r_[0.0, 1.0, np.full(size - 2, RATING_PENALTY)])
-
-    points = rows["points"].to_numpy(float)
-    # Everything from the target week on is rated as of the target week.
-    asof = np.minimum(rows["order"].to_numpy(), target)
-    ratings = np.full(n, np.nan)
-    solution = np.zeros(size)
-    for week in np.unique(asof):
-        past = (rows["order"].to_numpy() < week) & ~np.isnan(points)
-        if past.sum() < 2 * len(teams):
-            continue
-        weights = 0.5 ** ((week - rows["order"].to_numpy()[past]) / RATING_HALF_LIFE_WEEKS)
-        x = design[past]
-        weighted = (x * weights[:, None]).T
-        solution = np.linalg.solve(weighted @ x + penalty, weighted @ points[past])
-        now = asof == week
-        ratings[now] = design[now] @ solution
+    teams = np.unique(np.r_[rows["team"].to_numpy(str), rows["opponent"].to_numpy(str)])
+    ratings, solution = (blood_stats.ratings if blood_stats.available() else _weekly_ratings)(
+        rows["order"].to_numpy(), rows["home"].to_numpy(float),
+        np.searchsorted(teams, rows["team"].to_numpy(str)),
+        np.searchsorted(teams, rows["opponent"].to_numpy(str)),
+        rows["points"].to_numpy(float), len(teams), target, RATING_PENALTY, RATING_HALF_LIFE_WEEKS,
+    )
     # Positive is better for both: points scored, and points kept off the board.
     table = pd.DataFrame(
         {"attack": solution[2:2 + len(teams)], "defence": -solution[2 + len(teams):]}, index=teams
@@ -387,28 +415,31 @@ def accuracy_by_season(tested: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+def _chances(games: pd.DataFrame, tested: pd.DataFrame, past: np.ndarray) -> np.ndarray:
+    """score_outcomes.chances_and_ranges from the first ``past`` held-out errors."""
+    return (blood_stats.chances if blood_stats.available() else score_outcomes.chances_and_ranges)(
+        games["expected_home"].to_numpy(float), games["expected_away"].to_numpy(float),
+        tested["home_residual"].to_numpy(float), tested["away_residual"].to_numpy(float), past,
+    )
+
+
 def _reliability(tested: pd.DataFrame, minimum: int = 200) -> tuple[pd.DataFrame, float]:
     """How often teams given a certain chance won, and how often 80% ranges held.
 
     Each game is judged only with errors from weeks before it.
     """
-    chances, results, held = [], [], []
-    for _, week in tested.groupby(["season", "week"], sort=True):
-        first = week.index[0]
-        past = Errors(tested.loc[:first - 1])
-        if len(past.paired_residuals) < minimum:
-            continue
-        for game in week.itertuples():
-            home, away = score_outcomes.game_outcomes(game.expected_home, game.expected_away, past)
-            win, _, tie = score_outcomes.game_probabilities(home, away)
-            chances.append(win + tie / 2)
-            results.append((np.sign(game.home_score - game.away_score) + 1) / 2)
-            for scores, actual in ((home, game.home_score), (away, game.away_score)):
-                low, high = (score_outcomes.score_percentile(scores, q) for q in (10, 90))
-                held.append(low <= actual <= high)
-    if not chances:
+    # Games are in playing order: how many came before each game's week.
+    week = tested.groupby(["season", "week"], sort=True).ngroup().to_numpy()
+    past = np.searchsorted(week, week)
+    judged = tested[past >= minimum]
+    if judged.empty:
         return pd.DataFrame(columns=["Home win chance", "Average chance", "Actually won", "Games"]), float("nan")
-    chances, results = np.array(chances), np.array(results)
+    found = _chances(judged, tested, past[past >= minimum])
+    home, away = judged["home_score"].to_numpy(), judged["away_score"].to_numpy()
+    chances, results = found[:, 0], (np.sign(home - away) + 1) / 2
+    held = np.r_[
+        (found[:, 2] <= home) & (home <= found[:, 3]), (found[:, 4] <= away) & (away <= found[:, 5])
+    ]
     edges = [0.0, 0.35, 0.5, 0.65, 1.0]
     out = []
     for low, high in zip(edges, edges[1:]):
@@ -482,17 +513,9 @@ def forecast(games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int) -
     about = details.loc[coming["game_id"]]
     for name in ("gameday", "gametime", "location", "stadium", "home_score", "away_score", "spread_line", "total_line"):
         coming[name] = about[name].to_numpy()
-    chances = []
-    for game in coming.itertuples():
-        home, away = score_outcomes.game_outcomes(game.expected_home, game.expected_away, errors)
-        win, loss, tie = score_outcomes.game_probabilities(home, away)
-        # Equal scores go to overtime, which almost always settles it: split them.
-        chances.append((
-            win + tie / 2, loss + tie / 2,
-            *(score_outcomes.score_percentile(scores, q) for scores in (home, away) for q in (10, 90)),
-        ))
+    # Equal scores go to overtime, which almost always settles it: they are split.
     coming[["home_win", "away_win", "home_low", "home_high", "away_low", "away_high"]] = (
-        np.array(chances, dtype=float).reshape(-1, 6)
+        _chances(coming, past, np.full(len(coming), len(past)))
     )
     lap("Win chances and score ranges")
     calibration, held = _reliability(past)

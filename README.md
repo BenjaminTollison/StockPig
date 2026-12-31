@@ -95,6 +95,31 @@ and Weeks 1–18 with one pick a week for the NFL. NFL plans cover the regular s
 
 `pickem.py` finds the best plan exactly, for either league.
 
+### Blood
+
+The Blood (0.0.28) code in `blood/` has two jobs. Python stays the reference for both,
+and the tests compare the two.
+
+- `blood/stockpig.wasm` plans pick'em seasons and works out win chances and score distributions for
+  either league. It is made for the phone app, which has no Python. `python blood/build.py` rebuilds it.
+- `python blood/build.py --native` builds an optional library for this computer that runs the NFL
+  model's team form, ratings and win chances. Without it, the same steps run in Python.
+
+Median times on one laptop, with the same answers from both. They cover the calculation only, not
+loading data or, for Blood, starting the engine. "Plan and win chances" means both plans (whole season
+and goal week), every team's win chance, and for Blood also the first week's score ranges:
+
+| Step | Python | Blood |
+|---|---|---|
+| NFL plan and win chances from Week 1 (272 games) | 40 ms | 3.8 ms |
+| NFL plan and win chances from Week 10 | 24 ms | 2.3 ms |
+| College plan and win chances from Week 7 | 17 ms | 0.6 ms |
+| NFL team form and ratings | 20 ms | 12-13 ms |
+| Checking past NFL win chances | 6.3 ms | 2.8 ms |
+| Whole NFL forecast | 103 ms | 92-99 ms |
+
+Adding up plays stays in Python: preparing the data for Blood takes as long as the work itself.
+
 ### SEC Survival Planner
 
 The primary planning workflow combines rankings, score predictions, win probabilities, and pick'em optimization into one report.
