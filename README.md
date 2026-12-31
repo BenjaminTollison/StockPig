@@ -85,6 +85,16 @@ Schedules, results, betting lines and plays come from
 [nflverse](https://github.com/nflverse/nflverse-data) and are kept in `data/nflverse/`.
 `nfl_model.py` has the calculations and `nfl_data.py` the downloads.
 
+### Pick'em Planners and Settings
+
+The NFL and College menus each have their own pick'em planner, and each planner page has a
+**Pick'em settings** box for that league: first and last week, which weeks need two picks,
+and whether a team can be used only once. Settings are saved on this computer in
+`data/settings/`. The defaults are Weeks 1–13 with two picks in Weeks 1, 6 and 7 for college,
+and Weeks 1–18 with one pick a week for the NFL. NFL plans cover the regular season only.
+
+`pickem.py` finds the best plan exactly, for either league.
+
 ### SEC Survival Planner
 
 The primary planning workflow combines rankings, score predictions, win probabilities, and pick'em optimization into one report.

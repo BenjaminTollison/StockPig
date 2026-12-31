@@ -372,6 +372,21 @@ def _accuracy(tested: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+def accuracy_by_season(tested: pd.DataFrame) -> pd.DataFrame:
+    """Average points off per team, season by season."""
+    out = []
+    for season, games in tested.groupby("season"):
+        table = _accuracy(games).set_index("Prediction")
+        out.append({
+            "Season": str(season),
+            **table["MAE"],
+            "This model's higher score won": table.loc["This model", "Higher score won"],
+            "Betting line's higher score won": table.loc["Betting line", "Higher score won"],
+            "Games": int(table.loc["This model", "Games"]),
+        })
+    return pd.DataFrame(out)
+
+
 def _reliability(tested: pd.DataFrame, minimum: int = 200) -> tuple[pd.DataFrame, float]:
     """How often teams given a certain chance won, and how often 80% ranges held.
 
@@ -506,4 +521,26 @@ def forecast(games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int) -
             "average_points": model.average,
         },
         seconds=seconds,
+    )
+
+
+def pick_chances(games: pd.DataFrame) -> pd.DataFrame:
+    """One row per team and game, in the shape pickem.optimize_plan reads."""
+    sides = []
+    for team, other, place in (("home", "away", "Home"), ("away", "home", "Away")):
+        sides.append(pd.DataFrame({
+            "week": games["week"].astype(int),
+            "team_id": games[team],
+            "team": games[team].map(TEAMS),
+            "opponent": games[other].map(TEAMS),
+            "location": np.where(games["location"] == "Neutral", "Neutral", place),
+            "game_id": games["game_id"],
+            "win_probability": games[team + "_win"],
+            "expected_points": games["expected_" + team],
+            "opponent_expected_points": games["expected_" + other],
+        }))
+    return (
+        pd.concat(sides)
+        .sort_values(["week", "win_probability", "team"], ascending=[True, False, True])
+        .reset_index(drop=True)
     )

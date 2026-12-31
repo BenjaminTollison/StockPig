@@ -8,7 +8,7 @@ import pandas as pd
 import streamlit as st
 
 from cfb_data import load_pbp, load_schedule
-import stat_processing
+from team_stats import get_team_defense, get_team_offense, make_feature_context
 
 
 # =============================================================================
@@ -574,34 +574,6 @@ def get_default_week(
     return int(games["week"].max())
 
 
-def _team_game_ids(
-    pbp: pd.DataFrame,
-    team_id: int,
-) -> list[int]:
-    games = (
-        pbp[
-            ["game_id", "homeTeamId", "awayTeamId"]
-        ]
-        .dropna()
-        .drop_duplicates("game_id")
-    )
-
-    mask = (
-        pd.to_numeric(games["homeTeamId"], errors="coerce").eq(team_id)
-        | pd.to_numeric(games["awayTeamId"], errors="coerce").eq(team_id)
-    )
-
-    return (
-        pd.to_numeric(
-            games.loc[mask, "game_id"],
-            errors="coerce",
-        )
-        .dropna()
-        .astype(int)
-        .tolist()
-    )
-
-
 def build_sec_feature_table(
     pbp: pd.DataFrame,
     season: int,
@@ -609,6 +581,7 @@ def build_sec_feature_table(
     lookback_games: int,
     progress_callback=None,
 ) -> pd.DataFrame:
+    context = make_feature_context(pbp)
     rows = []
     total = len(SEC_TEAMS)
 
@@ -616,26 +589,8 @@ def build_sec_feature_table(
         SEC_TEAMS.items(),
         start=1,
     ):
-        game_ids = _team_game_ids(pbp, team_id)
-        team_pbp = pbp[
-            pbp["game_id"].isin(game_ids)
-        ].copy()
-
-        offense = stat_processing.get_offensive_team_stats_past_n_games(
-            team=team_id,
-            n=lookback_games,
-            pbp_data=team_pbp,
-            before_season=season,
-            before_week=week,
-        )
-
-        defense = stat_processing.get_defensive_team_stats_past_n_games(
-            team=team_id,
-            n=lookback_games,
-            pbp_data=team_pbp,
-            before_season=season,
-            before_week=week,
-        )
+        offense = get_team_offense(context, team_id, season, week, lookback_games)
+        defense = get_team_defense(context, team_id, season, week, lookback_games)
 
         rows.append(
             {

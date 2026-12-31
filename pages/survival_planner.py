@@ -1,67 +1,28 @@
 from __future__ import annotations
 
-from functools import lru_cache
-from itertools import combinations
 from datetime import datetime, timezone
 import gc
 import html
 import math
 
-import numpy as np
 import pandas as pd
 import streamlit as st
 
 import predictor_core_gpu as predictor
 import score_outcomes
 from cfb_data import load_schedule
-
-
-# =============================================================================
-# League + ranking configuration
-# =============================================================================
-
-SEASON_WEEKS = list(range(1, 14))
-DOUBLE_PICK_WEEKS = {1, 6, 7}
-TRAIN_START_SEASON = predictor.TRAIN_START_SEASON
-DEFAULT_LOOKBACK_GAMES = predictor.LOOKBACK_GAMES
-SEC_TEAMS = {
-    333: ("Alabama", "ALA"),
-    8: ("Arkansas", "ARK"),
-    2: ("Auburn", "AUB"),
-    57: ("Florida", "FLA"),
-    61: ("Georgia", "UGA"),
-    96: ("Kentucky", "UK"),
-    99: ("LSU", "LSU"),
-    344: ("Mississippi State", "MSST"),
-    142: ("Missouri", "MIZ"),
-    201: ("Oklahoma", "OU"),
-    145: ("Ole Miss", "MISS"),
-    2579: ("South Carolina", "SC"),
-    2633: ("Tennessee", "TENN"),
-    251: ("Texas", "TEX"),
-    245: ("Texas A&M", "TA&M"),
-    238: ("Vanderbilt", "VAN"),
-}
-TEAM_NAME_TO_ID = {name: team_id for team_id, (name, _) in SEC_TEAMS.items()}
-
-OFFENSE_QUALITY = {
-    "off_epa_per_play": "higher",
-    "off_pass_epa_per_play": "higher",
-    "off_rush_epa_per_play": "higher",
-    "off_success_rate": "higher",
-    "off_turnover_rate": "lower",
-    "off_points_per_game": "higher",
-}
-
-DEFENSE_QUALITY = {
-    "def_epa_allowed_per_play": "lower",
-    "def_pass_epa_allowed_per_play": "lower",
-    "def_rush_epa_allowed_per_play": "lower",
-    "def_success_rate_allowed": "lower",
-    "def_sack_rate": "higher",
-    "def_turnover_forced_rate": "higher",
-    "def_points_allowed_per_game": "lower",
-}
+from pickem import optimize_plan, recommendation_table
+from pickem_settings import settings_box
+from survival_plan import (
+    DEFAULT_LOOKBACK_GAMES,
+    SEC_TEAMS,
+    TEAM_NAME_TO_ID,
+    TRAIN_START_SEASON,
+    build_recommended_pick_score_charts,
+    build_sec_rankings,
+    build_weekly_win_probabilities,
+    score_prediction_table,
+)
 
 
 # =============================================================================
@@ -73,711 +34,9 @@ def load_schedule_only(season: int) -> pd.DataFrame:
     return load_schedule([int(season)], predictor.normalize_schedule)
 
 
-def required_picks_for_week(week: int) -> int:
-    return 2 if int(week) in DOUBLE_PICK_WEEKS else 1
-
-
-def picks_required_before_week(week: int) -> int:
-    return sum(
-        required_picks_for_week(w)
-        for w in SEASON_WEEKS
-        if w < int(week)
-    )
-
-
-def picks_required_in_range(start_week: int, end_week: int) -> int:
-    return sum(
-        required_picks_for_week(w)
-        for w in SEASON_WEEKS
-        if int(start_week) <= w <= int(end_week)
-    )
-
-
 # =============================================================================
-# SEC rankings
+# Recommended-pick score charts
 # =============================================================================
-
-def _quality_percentile(series: pd.Series, direction: str) -> pd.Series:
-    numeric = pd.to_numeric(series, errors="coerce")
-
-    if direction == "higher":
-        return numeric.rank(pct=True, ascending=True, method="average") * 100
-    if direction == "lower":
-        return numeric.rank(pct=True, ascending=False, method="average") * 100
-    raise ValueError(f"Unknown ranking direction: {direction}")
-
-
-def build_sec_rankings(
-    pbp: pd.DataFrame,
-    season: int,
-    week: int,
-    lookback_games: int,
-    progress_callback=None,
-) -> pd.DataFrame:
-    """Reproduce the SEC ranking methodology without executing sec_ranking.py UI."""
-    context = predictor.make_feature_context(pbp)
-    rows: list[dict] = []
-    total = len(SEC_TEAMS)
-
-    for index, (team_id, (team_name, abbreviation)) in enumerate(
-        SEC_TEAMS.items(),
-        start=1,
-    ):
-        offense = predictor.get_team_offense(
-            context,
-            team_id=int(team_id),
-            season=int(season),
-            week=int(week),
-            lookback_games=int(lookback_games),
-        )
-        defense = predictor.get_team_defense(
-            context,
-            team_id=int(team_id),
-            season=int(season),
-            week=int(week),
-            lookback_games=int(lookback_games),
-        )
-
-        rows.append(
-            {
-                "team_id": int(team_id),
-                "Team": team_name,
-                "Abbreviation": abbreviation,
-                **offense,
-                **defense,
-            }
-        )
-
-        if progress_callback is not None:
-            progress_callback(
-                int(100 * index / total),
-                f"Ranking {team_name}: {index}/{total} SEC teams",
-            )
-
-    ranked = pd.DataFrame(rows)
-
-    # Keep the ranking page robust to a SportsDataverse/stat schema that
-    # temporarily lacks one of the expected inputs.
-    for feature in [*OFFENSE_QUALITY, *DEFENSE_QUALITY]:
-        if feature not in ranked.columns:
-            ranked[feature] = 0.0
-
-    offense_percentiles = []
-    defense_percentiles = []
-
-    for feature, direction in OFFENSE_QUALITY.items():
-        column = f"{feature}__percentile"
-        ranked[column] = _quality_percentile(ranked[feature], direction)
-        offense_percentiles.append(column)
-
-    for feature, direction in DEFENSE_QUALITY.items():
-        column = f"{feature}__percentile"
-        ranked[column] = _quality_percentile(ranked[feature], direction)
-        defense_percentiles.append(column)
-
-    ranked["Offense Score"] = ranked[offense_percentiles].mean(axis=1)
-    ranked["Defense Score"] = ranked[defense_percentiles].mean(axis=1)
-    ranked["Overall Score"] = (
-        ranked["Offense Score"] + ranked["Defense Score"]
-    ) / 2
-
-    ranked["Offense Rank"] = (
-        ranked["Offense Score"].rank(ascending=False, method="min").astype(int)
-    )
-    ranked["Defense Rank"] = (
-        ranked["Defense Score"].rank(ascending=False, method="min").astype(int)
-    )
-    ranked["Overall Rank"] = (
-        ranked["Overall Score"].rank(ascending=False, method="min").astype(int)
-    )
-
-    return (
-        ranked[
-            [
-                "Overall Rank",
-                "Team",
-                "Overall Score",
-                "Offense Rank",
-                "Offense Score",
-                "Defense Rank",
-                "Defense Score",
-            ]
-        ]
-        .sort_values(["Overall Rank", "Team"])
-        .assign(
-            **{
-                "Overall Score": lambda df: df["Overall Score"].round(1),
-                "Offense Score": lambda df: df["Offense Score"].round(1),
-                "Defense Score": lambda df: df["Defense Score"].round(1),
-            }
-        )
-        .reset_index(drop=True)
-    )
-
-
-# =============================================================================
-# Future-game probability generation
-# =============================================================================
-
-def build_weekly_win_probabilities(
-    pbp: pd.DataFrame,
-    schedule: pd.DataFrame,
-    bundle: predictor.ModelBundle,
-    season: int,
-    planning_start_week: int,
-    lookback_games: int,
-    include_completed_games: bool = False,
-    progress_callback=None,
-) -> pd.DataFrame:
-    """Freeze team information at the planning week and score Weeks N-13."""
-    context = predictor.make_feature_context(pbp)
-    rows: list[dict] = []
-    feature_rows: list[dict] = []
-    game_records: list[dict] = []
-
-    weeks = [
-        week
-        for week in SEASON_WEEKS
-        if week >= int(planning_start_week)
-    ]
-    total_weeks = max(len(weeks), 1)
-
-    for week_number, week in enumerate(weeks, start=1):
-        games = predictor.get_sec_week_games(schedule, int(season), int(week))
-
-        for game in games.itertuples(index=False):
-            if bool(game.completed) and not include_completed_games:
-                continue
-
-            home_id = int(game.home_id)
-            away_id = int(game.away_id)
-
-            # Future features intentionally use planning_start_week rather than
-            # the future week so no information from future games can leak in.
-            home_features = predictor.build_feature_row(
-                context,
-                offense_team=home_id,
-                defense_team=away_id,
-                is_home=True,
-                season=int(season),
-                week=int(planning_start_week),
-                lookback_games=int(lookback_games),
-            )
-            away_features = predictor.build_feature_row(
-                context,
-                offense_team=away_id,
-                defense_team=home_id,
-                is_home=False,
-                season=int(season),
-                week=int(planning_start_week),
-                lookback_games=int(lookback_games),
-            )
-
-            game_records.append(
-                {
-                    "week": int(week),
-                    "game": game,
-                    "home_id": home_id,
-                    "away_id": away_id,
-                }
-            )
-            feature_rows.extend((home_features, away_features))
-
-        if progress_callback is not None:
-            progress_callback(
-                int(45 * week_number / total_weeks),
-                f"Building future matchup features: Week {week}",
-            )
-
-    if not game_records:
-        return pd.DataFrame(
-            columns=[
-                "week",
-                "team_id",
-                "team",
-                "opponent_id",
-                "opponent",
-                "location",
-                "game_id",
-                "win_probability",
-                "expected_points",
-                "opponent_expected_points",
-            ]
-        )
-
-    if progress_callback is not None:
-        progress_callback(50, f"Predicting {len(game_records):,} future games...")
-
-    X = pd.DataFrame(feature_rows, columns=predictor.FEATURE_COLUMNS)
-    predicted = np.maximum(
-        bundle.model.predict(X).astype(float),
-        0.0,
-    ).reshape(-1, 2)
-    expected_home = predicted[:, 0]
-    expected_away = predicted[:, 1]
-
-    if progress_callback is not None:
-        progress_callback(
-            65,
-            f"Calculating win probabilities for {len(game_records):,} games...",
-        )
-
-    home_scores, away_scores = score_outcomes.games_outcomes(
-        expected_home=expected_home,
-        expected_away=expected_away,
-        bundle=bundle,
-    )
-    home_win, away_win, tie_prob = score_outcomes.game_probabilities_batch(
-        home_scores,
-        away_scores,
-    )
-
-    for index, record in enumerate(game_records):
-        game = record["game"]
-        week = record["week"]
-        home_id = record["home_id"]
-        away_id = record["away_id"]
-
-        home_probability = float(home_win[index] + 0.5 * tie_prob[index])
-        away_probability = float(away_win[index] + 0.5 * tie_prob[index])
-
-        if home_id in SEC_TEAMS:
-            rows.append(
-                {
-                    "week": int(week),
-                    "team_id": home_id,
-                    "team": SEC_TEAMS[home_id][0],
-                    "opponent_id": away_id,
-                    "opponent": (
-                        SEC_TEAMS[away_id][0]
-                        if away_id in SEC_TEAMS
-                        else str(game.away_team)
-                    ),
-                    "location": "Home",
-                    "game_id": int(game.game_id),
-                    "win_probability": home_probability,
-                    "expected_points": float(expected_home[index]),
-                    "opponent_expected_points": float(expected_away[index]),
-                }
-            )
-
-        if away_id in SEC_TEAMS:
-            rows.append(
-                {
-                    "week": int(week),
-                    "team_id": away_id,
-                    "team": SEC_TEAMS[away_id][0],
-                    "opponent_id": home_id,
-                    "opponent": (
-                        SEC_TEAMS[home_id][0]
-                        if home_id in SEC_TEAMS
-                        else str(game.home_team)
-                    ),
-                    "location": "Away",
-                    "game_id": int(game.game_id),
-                    "win_probability": away_probability,
-                    "expected_points": float(expected_away[index]),
-                    "opponent_expected_points": float(expected_home[index]),
-                }
-            )
-
-    if progress_callback is not None:
-        progress_callback(100, "Future SEC probabilities complete.")
-
-    return (
-        pd.DataFrame(rows)
-        .sort_values(
-            ["week", "win_probability", "team"],
-            ascending=[True, False, True],
-        )
-        .reset_index(drop=True)
-    )
-
-
-def score_prediction_table(
-    probabilities: pd.DataFrame,
-    week: int,
-) -> pd.DataFrame:
-    """Create one compact score-prediction row per SEC-related game."""
-    week_rows = probabilities[
-        probabilities["week"] == int(week)
-    ].copy()
-
-    output = []
-    for game_id, group in week_rows.groupby("game_id", sort=False):
-        row = group.iloc[0]
-
-        if row["location"] == "Home":
-            home_team = str(row["team"])
-            away_team = str(row["opponent"])
-            home_score = float(row["expected_points"])
-            away_score = float(row["opponent_expected_points"])
-            home_win = float(row["win_probability"])
-        else:
-            away_team = str(row["team"])
-            home_team = str(row["opponent"])
-            away_score = float(row["expected_points"])
-            home_score = float(row["opponent_expected_points"])
-            home_win = 1.0 - float(row["win_probability"])
-
-        away_win = 1.0 - home_win
-        if home_win >= away_win:
-            favorite = home_team
-            favorite_probability = home_win
-        else:
-            favorite = away_team
-            favorite_probability = away_win
-
-        output.append(
-            {
-                "Game": f"{away_team} @ {home_team}",
-                "Away Pred.": round(away_score, 1),
-                "Home Pred.": round(home_score, 1),
-                "Projected Winner": favorite,
-                "Win %": round(100 * favorite_probability, 1),
-                "Projected Margin": round(abs(home_score - away_score), 1),
-                "Projected Total": round(home_score + away_score, 1),
-            }
-        )
-
-    if not output:
-        return pd.DataFrame(
-            columns=[
-                "Game",
-                "Away Pred.",
-                "Home Pred.",
-                "Projected Winner",
-                "Win %",
-                "Projected Margin",
-                "Projected Total",
-            ]
-        )
-
-    return (
-        pd.DataFrame(output)
-        .sort_values(["Win %", "Game"], ascending=[False, True])
-        .reset_index(drop=True)
-    )
-
-
-# =============================================================================
-# Survival optimizer
-# =============================================================================
-
-def optimize_pickem_plan(
-    probabilities: pd.DataFrame,
-    planning_start_week: int,
-    end_week: int,
-    already_used_team_ids: set[int],
-) -> tuple[float, list[tuple[int, tuple[int, ...]]]]:
-    """Maximize survival probability from planning_start_week through end_week."""
-    weeks = [
-        week
-        for week in SEASON_WEEKS
-        if int(planning_start_week) <= week <= int(end_week)
-    ]
-
-    if not weeks:
-        return 1.0, []
-
-    team_ids = sorted(SEC_TEAMS)
-    bit_for_team = {
-        team_id: 1 << index
-        for index, team_id in enumerate(team_ids)
-    }
-
-    initial_used_mask = 0
-    for team_id in already_used_team_ids:
-        if team_id in bit_for_team:
-            initial_used_mask |= bit_for_team[team_id]
-
-    week_options: dict[int, list[tuple[int, float, tuple[int, ...]]]] = {}
-
-    for week in weeks:
-        week_rows = (
-            probabilities[probabilities["week"] == int(week)]
-            .sort_values("win_probability", ascending=False)
-            .drop_duplicates("team_id")
-        )
-
-        candidates = week_rows.to_dict("records")
-        required = required_picks_for_week(week)
-        options = []
-
-        for combo in combinations(candidates, required):
-            ids = tuple(int(row["team_id"]) for row in combo)
-
-            if required == 2:
-                game_ids = [int(row["game_id"]) for row in combo]
-                if len(set(game_ids)) != 2:
-                    continue
-
-            mask = 0
-            log_probability = 0.0
-            for row in combo:
-                team_id = int(row["team_id"])
-                probability = max(
-                    min(float(row["win_probability"]), 1.0),
-                    1e-9,
-                )
-                mask |= bit_for_team[team_id]
-                log_probability += math.log(probability)
-
-            options.append((mask, log_probability, tuple(sorted(ids))))
-
-        week_options[week] = options
-
-    @lru_cache(maxsize=None)
-    def solve(
-        week_index: int,
-        used_mask: int,
-    ) -> tuple[float, tuple[tuple[int, tuple[int, ...]], ...]]:
-        if week_index >= len(weeks):
-            return 0.0, tuple()
-
-        week = weeks[week_index]
-        best_score = -math.inf
-        best_path: tuple[tuple[int, tuple[int, ...]], ...] = tuple()
-
-        for option_mask, option_logp, team_tuple in week_options.get(week, []):
-            if option_mask & used_mask:
-                continue
-
-            future_score, future_path = solve(
-                week_index + 1,
-                used_mask | option_mask,
-            )
-            if not math.isfinite(future_score):
-                continue
-
-            total_score = option_logp + future_score
-            if total_score > best_score:
-                best_score = total_score
-                best_path = (
-                    (int(week), team_tuple),
-                    *future_path,
-                )
-
-        return best_score, best_path
-
-    best_log_probability, path = solve(0, initial_used_mask)
-
-    if not math.isfinite(best_log_probability):
-        raise ValueError(
-            f"No feasible pick plan exists through Week {int(end_week)} with "
-            "the selected already-used teams and remaining SEC schedule."
-        )
-
-    return float(math.exp(best_log_probability)), list(path)
-
-
-def recommendation_table(
-    plan: list[tuple[int, tuple[int, ...]]],
-    probabilities: pd.DataFrame,
-) -> pd.DataFrame:
-    rows = []
-    cumulative_probability = 1.0
-    lookup = probabilities.set_index(["week", "team_id"], drop=False)
-
-    for week, team_ids in plan:
-        selected = [
-            lookup.loc[(int(week), int(team_id))]
-            for team_id in team_ids
-        ]
-
-        week_probability = float(
-            np.prod(
-                [
-                    float(row["win_probability"])
-                    for row in selected
-                ]
-            )
-        )
-        cumulative_probability *= week_probability
-
-        rows.append(
-            {
-                "Week": int(week),
-                "Picks Required": required_picks_for_week(week),
-                "Recommended Pick(s)": " + ".join(
-                    str(row["team"])
-                    for row in selected
-                ),
-                "Opponent(s)": " + ".join(
-                    (
-                        f'{row["opponent"]} '
-                        f'({"vs" if row["location"] == "Home" else "@"})'
-                    )
-                    for row in selected
-                ),
-                "Win Probability": " + ".join(
-                    f'{100 * float(row["win_probability"]):.1f}%'
-                    for row in selected
-                ),
-                "Week Survival %": round(100 * week_probability, 2),
-                "Cumulative Survival %": round(
-                    100 * cumulative_probability,
-                    2,
-                ),
-            }
-        )
-
-    return pd.DataFrame(rows)
-
-
-
-# =============================================================================
-# Recommended-pick score distributions
-# =============================================================================
-
-def build_recommended_pick_score_charts(
-    probabilities: pd.DataFrame,
-    plan: list[tuple[int, tuple[int, ...]]],
-    bundle: predictor.ModelBundle,
-    planning_start_week: int,
-) -> list[dict]:
-    """Build two-team score distributions for this week's recommended pick(s).
-
-    Uses the same exact outcomes + score_distribution path as
-    score_predictor_gpu.py.  The projected winner is labeled blue in the
-    display layer and the projected loser red.
-    """
-    selected_ids: tuple[int, ...] | None = None
-    for week, team_ids in plan:
-        if int(week) == int(planning_start_week):
-            selected_ids = tuple(int(team_id) for team_id in team_ids)
-            break
-
-    if not selected_ids:
-        return []
-
-    lookup = probabilities.set_index(["week", "team_id"], drop=False)
-    charts: list[dict] = []
-
-    for team_id in selected_ids:
-        row = lookup.loc[(int(planning_start_week), int(team_id))]
-        if isinstance(row, pd.DataFrame):
-            row = row.iloc[0]
-
-        recommended_team = str(row["team"])
-        opponent_team = str(row["opponent"])
-        recommended_win_probability = float(row["win_probability"])
-        opponent_win_probability = 1.0 - recommended_win_probability
-
-        if str(row["location"]) == "Home":
-            expected_home = float(row["expected_points"])
-            expected_away = float(row["opponent_expected_points"])
-            recommended_scores_are_home = True
-            matchup_label = f"{opponent_team} @ {recommended_team}"
-        else:
-            expected_home = float(row["opponent_expected_points"])
-            expected_away = float(row["expected_points"])
-            recommended_scores_are_home = False
-            matchup_label = f"{recommended_team} @ {opponent_team}"
-
-        home_scores, away_scores = score_outcomes.game_outcomes(
-            expected_home=expected_home,
-            expected_away=expected_away,
-            bundle=bundle,
-        )
-
-        recommended_scores = (
-            home_scores if recommended_scores_are_home else away_scores
-        )
-        opponent_scores = (
-            away_scores if recommended_scores_are_home else home_scores
-        )
-
-        recommended_distribution = score_outcomes.score_distribution(
-            recommended_scores
-        )
-        opponent_distribution = score_outcomes.score_distribution(
-            opponent_scores
-        )
-
-        recommended_p10 = score_outcomes.score_percentile(
-            recommended_scores, 10
-        )
-        recommended_p90 = score_outcomes.score_percentile(
-            recommended_scores, 90
-        )
-        opponent_p10 = score_outcomes.score_percentile(opponent_scores, 10)
-        opponent_p90 = score_outcomes.score_percentile(opponent_scores, 90)
-
-        # Merge both distributions onto one score axis so Streamlit and the
-        # printable SVG use exactly the same data.
-        comparison = (
-            recommended_distribution.rename(
-                columns={"Probability": recommended_team}
-            )
-            .merge(
-                opponent_distribution.rename(
-                    columns={"Probability": opponent_team}
-                ),
-                on="Score",
-                how="outer",
-            )
-            .fillna(0.0)
-            .sort_values("Score")
-            .reset_index(drop=True)
-        )
-
-        if recommended_win_probability >= opponent_win_probability:
-            winner_team = recommended_team
-            loser_team = opponent_team
-            winner_win_probability = recommended_win_probability
-            loser_win_probability = opponent_win_probability
-            winner_expected_score = float(row["expected_points"])
-            loser_expected_score = float(row["opponent_expected_points"])
-            winner_p10 = float(recommended_p10)
-            winner_p90 = float(recommended_p90)
-            loser_p10 = float(opponent_p10)
-            loser_p90 = float(opponent_p90)
-        else:
-            winner_team = opponent_team
-            loser_team = recommended_team
-            winner_win_probability = opponent_win_probability
-            loser_win_probability = recommended_win_probability
-            winner_expected_score = float(row["opponent_expected_points"])
-            loser_expected_score = float(row["expected_points"])
-            winner_p10 = float(opponent_p10)
-            winner_p90 = float(opponent_p90)
-            loser_p10 = float(recommended_p10)
-            loser_p90 = float(recommended_p90)
-
-        charts.append(
-            {
-                "team_id": int(team_id),
-                "recommended_team": recommended_team,
-                "opponent": opponent_team,
-                "location": str(row["location"]),
-                "matchup": matchup_label,
-                "recommended_win_probability": recommended_win_probability,
-                "opponent_win_probability": opponent_win_probability,
-                "recommended_expected_score": float(row["expected_points"]),
-                "opponent_expected_score": float(
-                    row["opponent_expected_points"]
-                ),
-                "recommended_p10": float(recommended_p10),
-                "recommended_p90": float(recommended_p90),
-                "opponent_p10": float(opponent_p10),
-                "opponent_p90": float(opponent_p90),
-                "winner_team": winner_team,
-                "loser_team": loser_team,
-                "winner_win_probability": float(winner_win_probability),
-                "loser_win_probability": float(loser_win_probability),
-                "winner_expected_score": float(winner_expected_score),
-                "loser_expected_score": float(loser_expected_score),
-                "winner_p10": float(winner_p10),
-                "winner_p90": float(winner_p90),
-                "loser_p10": float(loser_p10),
-                "loser_p90": float(loser_p90),
-                "comparison_distribution": comparison,
-            }
-        )
-
-    return charts
-
 
 def _score_distribution_svg(chart: dict) -> str:
     """Render winner (blue) and loser (red) on one print-safe SVG chart."""
@@ -970,6 +229,7 @@ def build_print_report(
     season: int,
     planning_start_week: int,
     goal_week: int,
+    last_week: int,
     lookback_games: int,
     already_used_names: list[str],
     rankings: pd.DataFrame,
@@ -1124,7 +384,7 @@ def build_print_report(
 <div class="page-break"></div>
 <section class="plans-page">
 <h2>2. Best Overall Survival Plan</h2>
-<p>Optimized from Week {int(planning_start_week)} through Week 13.</p>
+<p>Optimized from Week {int(planning_start_week)} through Week {int(last_week)}.</p>
 {_table_html(overall_recommendations)}
 
 <h2>3. Best Plan to Reach Goal Week {int(goal_week)}</h2>
@@ -1169,10 +429,7 @@ st.caption(
     "print-friendly downloadable report."
 )
 
-st.info(
-    "League rules: one SEC team per week, except Weeks 1, 6, and 7 require "
-    "TWO picks. A team may only be used once all season."
-)
+rules = settings_box("college", 16)
 
 season = st.number_input(
     "Season",
@@ -1193,8 +450,8 @@ try:
 except ValueError:
     current_week = 1
 
-current_week = min(max(int(current_week), 1), 13)
-planning_options = SEASON_WEEKS.copy()
+current_week = min(max(int(current_week), rules.first_week), rules.last_week)
+planning_options = rules.weeks
 
 planning_start_week = st.selectbox(
     "Plan beginning with",
@@ -1202,7 +459,7 @@ planning_start_week = st.selectbox(
     index=planning_options.index(current_week),
     format_func=lambda week: (
         f"Week {week}"
-        + (" — TWO PICKS" if week in DOUBLE_PICK_WEEKS else "")
+        + (" — TWO PICKS" if week in rules.double_weeks else "")
     ),
 )
 
@@ -1223,10 +480,10 @@ if replay_mode:
 
 goal_options = [
     week
-    for week in SEASON_WEEKS
+    for week in rules.weeks
     if week >= int(planning_start_week)
 ]
-default_goal_week = min(int(planning_start_week) + 3, 13)
+default_goal_week = min(int(planning_start_week) + 3, rules.last_week)
 
 goal_week = st.selectbox(
     "Goal survival week",
@@ -1234,7 +491,7 @@ goal_week = st.selectbox(
     index=goal_options.index(default_goal_week),
     help=(
         "The second survival table optimizes only through this week. "
-        "The overall table still optimizes through Week 13."
+        f"The overall table still optimizes through Week {rules.last_week}."
     ),
 )
 
@@ -1246,21 +503,21 @@ team_names = [
     )
 ]
 
-expected_previous_picks = picks_required_before_week(
-    int(planning_start_week)
-)
+expected_previous_picks = rules.picks_between(rules.first_week, int(planning_start_week) - 1)
 
 # The optimizer starts at the beginning of planning_start_week. A historical
 # replay therefore needs the teams that were unavailable BEFORE that week, not
 # the user's present-day used-team list. Give each replay week its own widget
 # state so changing from the live week back to Week 1/5 cannot silently carry
 # current-season selections into the counterfactual.
-if int(planning_start_week) == 1:
+if int(planning_start_week) == rules.first_week:
     already_used_names = []
     st.caption(
-        "Week 1 replay starts with all 16 SEC teams available. No team can "
+        f"A plan from Week {rules.first_week} starts with all 16 SEC teams available. No team can "
         "have been used before the season begins."
     )
+elif not rules.once_only:
+    already_used_names = []
 elif replay_mode:
     already_used_names = st.multiselect(
         f"SEC teams used before replay Week {int(planning_start_week)}",
@@ -1298,7 +555,7 @@ lookback_games = st.slider(
     value=DEFAULT_LOOKBACK_GAMES,
 )
 
-if len(already_used_ids) != expected_previous_picks:
+if rules.once_only and len(already_used_ids) != expected_previous_picks:
     if replay_mode:
         st.warning(
             f"Entering replay Week {int(planning_start_week)}, the league "
@@ -1315,11 +572,11 @@ if len(already_used_ids) != expected_previous_picks:
             "your list will be used exactly as entered."
         )
 
-season_slots = picks_required_in_range(
+season_slots = rules.picks_between(
     int(planning_start_week),
-    13,
+    rules.last_week,
 )
-goal_slots = picks_required_in_range(
+goal_slots = rules.picks_between(
     int(planning_start_week),
     int(goal_week),
 )
@@ -1327,18 +584,18 @@ remaining_teams = len(SEC_TEAMS) - len(already_used_ids)
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Unused SEC teams", remaining_teams)
-c2.metric("Picks to Week 13", season_slots)
+c2.metric(f"Picks to Week {rules.last_week}", season_slots)
 c3.metric(f"Picks to goal Week {int(goal_week)}", goal_slots)
 c4.metric(
     "Double-pick weeks left",
     sum(
         1
-        for week in DOUBLE_PICK_WEEKS
+        for week in rules.double_weeks
         if week >= int(planning_start_week)
     ),
 )
 
-if remaining_teams < season_slots:
+if rules.once_only and remaining_teams < season_slots:
     st.error(
         "There are fewer unused SEC teams than required remaining pick slots "
         "for the full-season plan. Remove one or more teams from the used list."
@@ -1367,6 +624,7 @@ run_key = (
     int(goal_week),
     int(lookback_games),
     tuple(sorted(already_used_ids)),
+    rules,
 )
 
 execute = st.button(
@@ -1489,23 +747,26 @@ if execute:
         bundle=bundle,
         season=int(season),
         planning_start_week=int(planning_start_week),
+        last_week=rules.last_week,
         lookback_games=int(lookback_games),
         include_completed_games=bool(replay_mode),
         progress_callback=update_probability_progress,
     )
 
     try:
-        overall_survival, overall_plan = optimize_pickem_plan(
+        overall_survival, overall_plan = optimize_plan(
             probabilities=probabilities,
-            planning_start_week=int(planning_start_week),
-            end_week=13,
-            already_used_team_ids=already_used_ids,
+            rules=rules,
+            start_week=int(planning_start_week),
+            end_week=rules.last_week,
+            used_team_ids=already_used_ids,
         )
-        goal_survival, goal_plan = optimize_pickem_plan(
+        goal_survival, goal_plan = optimize_plan(
             probabilities=probabilities,
-            planning_start_week=int(planning_start_week),
+            rules=rules,
+            start_week=int(planning_start_week),
             end_week=int(goal_week),
-            already_used_team_ids=already_used_ids,
+            used_team_ids=already_used_ids,
         )
     except ValueError as exc:
         st.session_state.pop("_survival_report_result", None)
@@ -1534,6 +795,7 @@ if execute:
             season=int(season),
             planning_start_week=int(planning_start_week),
             goal_week=int(goal_week),
+            last_week=rules.last_week,
             lookback_games=int(lookback_games),
             already_used_names=list(already_used_names),
             rankings=rankings,
@@ -1617,7 +879,7 @@ if result is not None and result.get("key") == run_key:
 
     st.subheader("2. Best overall survival plan")
     st.caption(
-        f"Optimized jointly from Week {int(planning_start_week)} through Week 13."
+        f"Optimized jointly from Week {int(planning_start_week)} through Week {rules.last_week}."
     )
     st.dataframe(
         result["overall_recommendations"],

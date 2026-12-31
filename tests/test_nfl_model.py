@@ -85,6 +85,25 @@ class ForecastTests(unittest.TestCase):
         np.testing.assert_allclose(games["home_win"] + games["away_win"], 1)
         self.assertTrue((games["home_low"] <= games["home_high"]).all())
 
+    def test_a_pick_plan_can_be_made_from_the_forecast(self):
+        import pickem
+
+        chances = nfl_model.pick_chances(self.result.games)
+        self.assertEqual(len(chances), 2 * len(self.result.games))
+        rules = pickem.Rules(1, 14, (10,))
+        survival, plan = pickem.optimize_plan(chances, rules, 9, 14, {"LV"})
+        teams = [team for _, picks in plan for team in picks]
+        self.assertEqual((len(teams), len(set(teams))), (7, 7))
+        self.assertNotIn("LV", teams)
+        self.assertGreater(survival, 0)
+
+    def test_season_accuracy_averages_to_the_whole(self):
+        seasons = nfl_model.accuracy_by_season(self.result.tested)
+        whole = self.result.accuracy.set_index("Prediction")["MAE"]
+        self.assertEqual(seasons["Games"].sum(), len(self.result.tested))
+        for name in whole.index:
+            self.assertAlmostEqual(np.average(seasons[name], weights=seasons["Games"]), whole[name])
+
     def test_moved_team_keeps_its_history(self):
         rows = nfl_model.team_games(self.games, nfl_model.game_sums(self.plays), SEASON, 9)
         self.assertNotIn("OAK", set(rows["team"]))

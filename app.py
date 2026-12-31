@@ -16,6 +16,11 @@ pages = {
             title="NFL Scores",
             icon="🏈",
         ),
+        st.Page(
+            "pages/nfl_pickem.py",
+            title="NFL Pick'em Planner",
+            icon="🛡️",
+        ),
     ],
 
     "College": [

@@ -13,6 +13,7 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 from cfb_data import load_pbp, load_schedule
+from team_stats import FeatureContext, get_team_defense, get_team_offense, make_feature_context
 from score_outcomes import (
     game_outcomes,
     game_probabilities,
@@ -559,94 +560,8 @@ def load_model_data(
 
 
 # =============================================================================
-# Feature engineering using stat_processing.py
+# Feature engineering (team_stats.py)
 # =============================================================================
-
-
-@dataclass
-class FeatureContext:
-    pbp: pd.DataFrame
-    pbp_by_game: pd.DataFrame
-    team_game_ids: dict[int, list[int]]
-    offense_cache: dict[tuple[int, int, int, int], dict[str, float]]
-    defense_cache: dict[tuple[int, int, int, int], dict[str, float]]
-
-
-def make_feature_context(pbp: pd.DataFrame) -> FeatureContext:
-    game_teams = (
-        pbp[["game_id", "homeTeamId", "awayTeamId"]]
-        .dropna()
-        .drop_duplicates("game_id")
-        .copy()
-    )
-    game_teams[["game_id", "homeTeamId", "awayTeamId"]] = game_teams[
-        ["game_id", "homeTeamId", "awayTeamId"]
-    ].astype(int)
-
-    team_game_ids: dict[int, list[int]] = {}
-    for row in game_teams.itertuples(index=False):
-        team_game_ids.setdefault(int(row.homeTeamId), []).append(int(row.game_id))
-        team_game_ids.setdefault(int(row.awayTeamId), []).append(int(row.game_id))
-
-    return FeatureContext(
-        pbp=pbp,
-        pbp_by_game=pbp.set_index("game_id", drop=False).sort_index(),
-        team_game_ids=team_game_ids,
-        offense_cache={},
-        defense_cache={},
-    )
-
-
-def team_pbp_slice(context: FeatureContext, team_id: int) -> pd.DataFrame:
-    game_ids = context.team_game_ids.get(int(team_id), [])
-    if not game_ids:
-        return context.pbp.iloc[0:0].copy()
-
-    present = [gid for gid in game_ids if gid in context.pbp_by_game.index]
-    if not present:
-        return context.pbp.iloc[0:0].copy()
-
-    # .loc against the game_id index avoids scanning the entire multi-season
-    # play-by-play frame for every historical training row.
-    return context.pbp_by_game.loc[present].copy().reset_index(drop=True)
-
-
-def get_team_offense(
-    context: FeatureContext,
-    team_id: int,
-    season: int,
-    week: int,
-    lookback_games: int,
-) -> dict[str, float]:
-    key = (int(team_id), int(season), int(week), int(lookback_games))
-    if key not in context.offense_cache:
-        context.offense_cache[key] = stat_processing.get_offensive_team_stats_past_n_games(
-            team=int(team_id),
-            n=lookback_games,
-            pbp_data=team_pbp_slice(context, int(team_id)),
-            before_season=int(season),
-            before_week=int(week),
-        )
-    return context.offense_cache[key]
-
-
-def get_team_defense(
-    context: FeatureContext,
-    team_id: int,
-    season: int,
-    week: int,
-    lookback_games: int,
-) -> dict[str, float]:
-    key = (int(team_id), int(season), int(week), int(lookback_games))
-    if key not in context.defense_cache:
-        context.defense_cache[key] = stat_processing.get_defensive_team_stats_past_n_games(
-            team=int(team_id),
-            n=lookback_games,
-            pbp_data=team_pbp_slice(context, int(team_id)),
-            before_season=int(season),
-            before_week=int(week),
-        )
-    return context.defense_cache[key]
 
 
 def build_feature_row(
@@ -876,26 +791,11 @@ def build_historical_training_rows(
             away_signal = sum(
                 abs(away_features[c]) for c in FEATURE_COLUMNS if c != "is_home"
             )
-            home_debug = stat_processing.debug_team_history(
-                team=int(game.home_id),
-                n=lookback_games,
-                pbp_data=team_pbp_slice(context, int(game.home_id)),
-                before_season=int(game.season),
-                before_week=int(game.week),
-            )
-            away_debug = stat_processing.debug_team_history(
-                team=int(game.away_id),
-                n=lookback_games,
-                pbp_data=team_pbp_slice(context, int(game.away_id)),
-                before_season=int(game.season),
-                before_week=int(game.week),
-            )
 
             sample_feature_diagnostics.append(
                 f"game={int(game.game_id)} "
                 f"{game.away_team}@{game.home_team}: "
-                f"away_signal={away_signal:.4f}, home_signal={home_signal:.4f}; "
-                f"away_debug={away_debug}; home_debug={home_debug}"
+                f"away_signal={away_signal:.4f}, home_signal={home_signal:.4f}"
             )
 
         details = ", ".join(

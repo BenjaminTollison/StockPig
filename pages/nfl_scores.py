@@ -216,14 +216,23 @@ st.markdown(
     "Every past week was predicted using only the weeks before it. "
     "All three rows cover the same games, and betting lines are the last ones published before "
     "kickoff. *Higher score won* is how often the team with the higher predicted score won, "
-    "leaving out tied games and even predictions. The model's settings were chosen with the "
-    "2023 to 2026 seasons, so its errors in those years are slightly flattering."
+    "leaving out tied games and even predictions."
 )
 accuracy = result.accuracy.copy()
 accuracy["Higher score won"] = [
     "never higher" if pd.isna(share) else f"{share:.1%}" for share in accuracy["Higher score won"]
 ]
 full_table(accuracy, **{"MAE": "%.2f", "RMSE": "%.2f", "Margin MAE": "%.2f", "R²": "%.3f"})
+st.markdown("**Season by season** (average points off per team)")
+by_season = nfl_model.accuracy_by_season(result.tested)
+for column in ("This model's higher score won", "Betting line's higher score won"):
+    by_season[column] = [f"{share:.1%}" for share in by_season[column]]
+full_table(by_season, **{"This model": "%.2f", "Betting line": "%.2f", "League average": "%.2f"})
+st.caption(
+    "The model's settings were chosen using the 2023 to 2025 seasons, so its results there are not "
+    "independent tests and may flatter it. 2026 is the fairest check, though an early rough "
+    "comparison of model types included it too."
+)
 st.altair_chart(error_chart(result.errors), width="stretch")
 
 if not result.calibration.empty:
