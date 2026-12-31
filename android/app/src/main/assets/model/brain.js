@@ -243,14 +243,18 @@ async function report(league) {
     rules: model.PICKEM, stats_through: model.through(p), rankings: null,
     teams: Object.entries(model.TEAMS).map(([id, name]) => ({ id, name: [name].flat()[0], short: league === "nfl" ? id : name[1] })),
     others: league === "nfl" ? {} : model.others(p), labels: model.LABELS, model: null, postseason: league === "nfl" ? null : model.postseason(p),
+    past: model.pastGames(p, saved?.made.tested || {}), old_method: !!saved && (saved.record.method || 1) !== learn.METHOD[league],
+    used_text: learn.describe[league](used), ...(league === "nfl" ? model.nextRound(games, season, week) : {}),
   };
+  // [season, week, name] of every week that can be looked back on.
+  out.past_weeks = [...new Map(out.past.map(game => [game.season + "|" + game.week, [game.season, game.week, model.weekName(game.season, game.week)]])).values()];
   const names = Object.keys(model.LABELS).filter(name => !["home", "is_home", "rating"].includes(name));
   out.input_names = names.map(name => model.LABELS[name]);
   const ahead = weeks.filter(w => w >= week).map(w => [w, weekGames(league, { ...now, week: w })]);
   [out.schedule_week, out.schedule] = ahead.find(([, games]) => games.length) || [week, []];
   if (out.postseason) out.schedule = ahead.flatMap(([, games]) => games).filter(game => !game.final).sort((a, b) => ((a.kickoff || "~") < (b.kickoff || "~") ? -1 : 1));
   if (saved) {
-    const { trees, ...made } = saved.made, { results, ...record } = saved.record;
+    const { trees, tested, ...made } = saved.made, { results, ...record } = saved.record;
     Object.assign(out, made, {
       model: { ...made.facts, ...model.RULES, ...used }, record: { ...record, line: `${record.rows.toLocaleString("en-US")} rows, ${learn.describe[league](used)}, through ${record.through}` },
       rankings: await ranked(league, p, games, sums, trees), games: model.comingGames(p, trees), changes: learn.outOfDate(league, saved.record, lost ? used : settings, model.results(p)),
@@ -349,7 +353,7 @@ async function train(league, progress) {
     const made = model.learned(p, lesson, run.forest, run.answers), before = await modelFor(league, now);
     if (training !== crew) throw new Error("Stopped.");
     const at = Date.now(), record = {
-      id: `${league}-${at}`, version: VERSION, league, season: now.season, week: now.week, settings, trained_at: at, seconds: (performance.now() - start) / 1000,
+      id: `${league}-${at}`, version: VERSION, method: learn.METHOD[league], league, season: now.season, week: now.week, settings, trained_at: at, seconds: (performance.now() - start) / 1000,
       rows: lesson.rows.length, through: model.through(p), accuracy: made.accuracy[0], results: model.results(p),
       previous: before && { settings: before.record.settings, accuracy: before.record.accuracy },
     };

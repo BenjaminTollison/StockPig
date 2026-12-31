@@ -50,6 +50,9 @@ export async function train(lesson, known, { grow, keep, progress, workers = 2 }
 
 // ---------------------------------------------------------------- saved models: training.py
 
+/** How each league's rows are made. A model made another way still predicts, but should be trained again. */
+export const METHOD = { nfl: 1, college: 2 };
+
 /** Whether a saved model knows no result from this week or later. */
 export const mayPredict = (record, season, week, ahead) =>
   (record.season < season || (record.season === season && record.week <= week)) && !ahead.some(id => id in record.results);

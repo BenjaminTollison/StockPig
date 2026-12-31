@@ -114,7 +114,7 @@ def predict_remaining_games(
     last_week: int,
     lookback_games: int,
 ) -> pd.DataFrame:
-    """Expected scores for every SEC and playoff game from the planning week to the last week."""
+    """Expected scores for every SEC, bowl and playoff game from the planning week to the last week."""
     records: list[dict] = []
     feature_rows: list[dict] = []
 
@@ -128,7 +128,7 @@ def predict_remaining_games(
             # Future features intentionally use planning_start_week rather than
             # the future week so no information from future games can leak in.
             for offense, defense, is_home in (
-                (home_id, away_id, True),
+                (home_id, away_id, not game.neutral_site),
                 (away_id, home_id, False),
             ):
                 feature_rows.append(
@@ -161,7 +161,7 @@ def predict_remaining_games(
 
     X = pd.DataFrame(feature_rows, columns=predictor.FEATURE_COLUMNS)
     games = pd.DataFrame(records)
-    predicted = predictor.expected_scores(model, X, games["neutral"])
+    predicted = np.maximum(model.predict(X).astype(float), 0.0).reshape(-1, 2)
     games["expected_home"] = predicted[:, 0]
     games["expected_away"] = predicted[:, 1]
     return games[GAME_COLUMNS]

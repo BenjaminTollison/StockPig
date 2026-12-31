@@ -5,9 +5,10 @@ short paper. Each league has its own tab with three pages: the Score Predictor, 
 distributions, the team rankings, and the survival report with the pick'em settings. The gear opens
 Settings: light or dark, and each league's training settings and Train button.
 
-After the regular season, college's Score Predictor lists the bowls and playoffs: every game with an SEC
-team and every College Football Playoff game, whatever week the source puts it in. At a neutral site
-neither team is given a home advantage.
+After the regular season, college's Score Predictor lists the bowls and playoffs of every conference,
+whatever week the source puts them in. At a neutral site both teams count as playing away. A selector
+under the abstract looks back at any tested week, with what the model predicted from earlier games only
+beside the actual scores.
 
 - **The phone trains its own model**, only when Train is pressed. It grows the same random forests as
   the desktop app and gets the same numbers (`tests/test_phone_model.py`). No server or desktop is involved.

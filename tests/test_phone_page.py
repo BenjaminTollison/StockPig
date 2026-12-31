@@ -34,6 +34,15 @@ def league(name: str) -> dict:
         "settings": settings, "used": settings, "defaults": settings, "stats_through": "2026 Week 16",
         "rules": {"first_week": 1, "last_week": 18, "once_only": True, "double_weeks": []},
         "teams": [{"id": team, "name": f"Team {team}", "short": team} for team in teams], "others": {},
+        "used_text": "8 games back", "past_weeks": [[2025, 22, "Super Bowl"], [2026, 16, "Week 16"]],
+        # The last one is from before the tests, so nothing was predicted.
+        "past": [
+            {
+                "season": season, "week": week, "game_id": f"past-{week}-{i}", "home": teams[0], "away": teams[1 + i], "neutral": season == 2025, "regular": season == 2026,
+                "kickoff": f"{season}-12-20T18:00Z", "expected": expected, "seen": 25, "line": None, "final": final,
+            }
+            for season, week, i, expected, final in ((2025, 22, 0, [24.0, 20.0], [50, 3]), (2026, 16, 0, [24.0, 20.0], [30, 10]), (2026, 16, 1, [24.0, 20.0], [10, 14]), (2026, 16, 2, None, [7, 6]))
+        ],
         "schedule": [{"away": teams[1], "home": teams[0], "neutral": False, "kickoff": "2027-01-03T18:00Z"}],
         "games": [
             {
@@ -142,15 +151,48 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("There are no SEC games in Week 17", self.results["gap"])
         self.assertIn("No more games are listed this season.", self.results["none"])
 
+    def test_past_weeks_show_what_was_predicted_beside_the_result(self):
+        week, summary, super_bowl, graphs, now, reset = self.results["weeks"]
+        self.assertIn("NFL Score Predictor, Week 16, 2026", week)
+        self.assertIn("We test the model on 2 NFL games from Week 16", week)
+        self.assertIn("the likelier team won 1.", week)
+        self.assertIn("settings the model was trained with: 8 games back", week)
+        self.assertIn("A dash means there is no stored prediction", week)
+        # Off by 6, 10, 14 and 6 points; the game without a prediction doesn't count.
+        self.assertRegex(summary, r"Games 2 2 .* 9\.0 9\.0 .* 1 \(50%\) 1 \(50%\)")
+        self.assertIn("Super Bowl, 2025", super_bowl)
+        self.assertIn("The likelier team won.", super_bowl)
+        self.assertIn("the 25 games tested before this one", super_bowl)
+        # The actual result is marked for both teams and the margin, even beyond any past error.
+        self.assertEqual(graphs, [2, 1])
+        self.assertEqual(now, reset)
+
+    def test_opponents_of_earlier_seasons_have_names(self):
+        self.assertEqual(self.results["names"], {"700": "New name", "2628": "TCU", "901": "Other"})
+
+    def test_no_home_edge_in_the_bowls(self):
+        home, away = self.results["even"]
+        self.assertAlmostEqual(home, 0.5)
+        self.assertAlmostEqual(away, 0.5)
+
+    def test_between_two_playoff_rounds(self):
+        self.assertIn("Week 17 is over, and the Wild Card matchups aren't out yet.", self.results["between"][0])
+        self.assertIn("The season is over.", self.results["between"][1])
+
     def test_the_bowls_and_playoffs(self):
         page, survival, again = self.results["bowls"]
         self.assertIn("College Football Score Predictor, Bowls and Playoffs, 2026", page)
         self.assertIn("We predict 4 bowl and playoff games", page)
-        ahead, over = page.split("Games to come")[1].split("Finished games")
+        ahead, over = page.split("1 Games to come")[1].split("How it did")[0].split("Awaiting results")
         for name in ("Gator Bowl", "Playoff semifinal, Rose Bowl", "Liberty Bowl", "Teams to be decided"):
             self.assertIn(name, ahead)
         self.assertNotIn("Citrus Bowl", ahead)
-        self.assertLess(over.index("Citrus Bowl"), over.index("Sun Bowl"))
+        awaiting, over = over.split("Finished this week")
+        self.assertIn("Sun Bowl", awaiting)
+        self.assertIn("Citrus Bowl", over)
+        self.assertNotIn("Sun Bowl", over)
+        for name in ("Gator Bowl", "Citrus Bowl"):
+            self.assertEqual([name in page.split("Point distributions")[0] for page in self.results["shown"]], [name == "Gator Bowl", name == "Citrus Bowl"])
         self.assertIn("Your pick'em season ended with Week 13.", survival)
         self.assertEqual(again, page)
 
@@ -158,7 +200,8 @@ class PhonePageTests(unittest.TestCase):
         predicted, regular, bowls, names = self.results["postseason"]
         self.assertEqual(predicted, [True, True, True, False, True, False])
         self.assertIsNone(regular)
-        self.assertEqual([(game["bowl"], game["final"], game["expected"]) for game in bowls["earlier"]], [("Playoff first round", [7, 3], None)])
+        self.assertEqual([(game["bowl"], game["final"], game.get("seen"), game["expected"]) for game in self.results["looked_back"]],
+                         [(None, None, None, None), ("Playoff first round", [7, 3], 30, [20, 10])])
         self.assertEqual([(row["round"], row["games"], row["kickoff"] is None) for row in bowls["undecided"]],
                          [("Playoff quarterfinal", 3, True), ("Playoff semifinal", 2, False), ("Playoff final", 1, True)])
         self.assertEqual(names, ["Playoff quarterfinal, Rose Bowl", "Playoff final", "Playoff first round", "Las Vegas Bowl"])

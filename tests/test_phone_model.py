@@ -65,7 +65,7 @@ class PhoneModelTests(unittest.TestCase):
 
     @unittest.skipUnless(have(nfl_data, range(2019, 2027)), "uses the published files already on this computer")
     def test_nfl(self):
-        for season, week, settings in ((2026, 17, training.NflTraining()), (2025, 20, training.NflTraining(10, 3.5, 2))):
+        for season, week, settings in ((2026, 17, training.NflTraining()), (2025, 22, training.NflTraining(10, 3.5, 2))):
             with self.subTest(season=season, week=week):
                 seasons = nfl_model.seasons_needed(season, settings)
                 games, plays = nfl_data.load_games(check=False), nfl_data.load_plays(seasons, check=False)
@@ -104,6 +104,16 @@ class PhoneModelTests(unittest.TestCase):
                 self.assertEqual(found["default_week"], nfl_model.default_week(games, season))
                 ranked = rankings.nfl_ranked(games, plays, season, week, settings, trained.model)
                 self.same_ranking(found, ranked, rankings.NFL_OFFENCE, rankings.NFL_DEFENCE)
+
+    @unittest.skipUnless(have(nfl_data, [2025]), "uses the published files already on this computer")
+    def test_the_playoffs_of_2025_follow_by_themselves(self):
+        run = subprocess.run(["node", ROOT / "tests" / "playoff_replay.mjs", nfl_data.files([2025])[0]], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), [
+            # After the round, before the next is listed, and once it is.
+            [18, "Wild Card", False], [19, None, False], [19, "Divisional", False], [20, None, False], [20, "Conference", False],
+            [21, None, False], [21, "Super Bowl", False], [22, None, False], [22, None, True],
+        ])
 
     @unittest.skipUnless(have(cfb_data, range(2023, 2027)), "uses the published files already on this computer")
     def test_college(self):

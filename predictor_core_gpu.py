@@ -264,7 +264,10 @@ def normalize_schedule(raw_schedule) -> pd.DataFrame:
         default=False,
     ).fillna(False).astype(bool)
 
-    out["notes"] = _series_or_default(raw, ["notes"], default="").fillna("").astype(str)
+    kind = _series_or_default(raw, ["season_type"], default="").astype(str).str.lower()
+    divisions = [_series_or_default(raw, [side + "_division"], default="") for side in ("home", "away")]
+    # Top-division bowls and playoff games.
+    out["bowl"] = kind.eq("postseason") & divisions[0].eq("fbs") & divisions[1].eq("fbs")
 
     out = out.dropna(subset=["game_id", "season", "week", "home_id", "away_id"])
     out[["game_id", "season", "week", "home_id", "away_id"]] = out[
@@ -638,24 +641,11 @@ def is_sec_game(row: pd.Series) -> bool:
 
 
 def is_predicted_game(row: pd.Series) -> bool:
-    """Every SEC game and every playoff game whose teams are known. The model learns from SEC games only."""
+    """Every SEC game, and every top-division bowl and playoff game whose teams are known. The model learns from SEC games only."""
     names = {str(row["home_team"]).upper(), str(row["away_team"]).upper()}
     if min(row["home_id"], row["away_id"]) <= 0 or names & {"TBD", "TBA"}:
         return False
-    return is_sec_game(row) or "College Football Playoff" in str(row.get("notes", ""))
-
-
-def expected_scores(model, x: pd.DataFrame, neutral) -> np.ndarray:
-    """Points for the home and away team of each game, whose two rows follow each other in ``x``.
-
-    At a neutral site neither team is at home, so both arrangements are averaged. Over 125 neutral
-    games of 2024 to 2026 the error was 9.50 points this way, and 9.63 with the listed home team at home.
-    """
-    predicted = model.predict(x).astype(float)
-    swap = np.repeat(np.asarray(neutral, bool), 2)
-    if swap.any():
-        predicted[swap] = (predicted[swap] + model.predict(x[swap].assign(is_home=1 - x.loc[swap, "is_home"]))) / 2
-    return np.maximum(predicted, 0.0).reshape(-1, 2)
+    return is_sec_game(row) or bool(row.get("bowl", False))
 
 
 def games_before_target(
@@ -721,7 +711,7 @@ def build_historical_training_rows(
             context,
             offense_team=home_id,
             defense_team=away_id,
-            is_home=True,
+            is_home=not game.neutral_site,
             season=season,
             week=week,
             lookback_games=lookback_games,
@@ -748,6 +738,8 @@ def build_historical_training_rows(
                     "season": season,
                     "week": week,
                     "start_date": game.start_date,
+                    # At a neutral site both teams count as playing away: is_home is 0 for both.
+                    "home_side": True,
                     "team_id": home_id,
                     "opponent_id": away_id,
                     "team_name": game.home_team,
@@ -764,6 +756,7 @@ def build_historical_training_rows(
                     "season": season,
                     "week": week,
                     "start_date": game.start_date,
+                    "home_side": False,
                     "team_id": away_id,
                     "opponent_id": home_id,
                     "team_name": game.away_team,
@@ -785,7 +778,7 @@ def build_historical_training_rows(
                 context,
                 offense_team=int(game.home_id),
                 defense_team=int(game.away_id),
-                is_home=True,
+                is_home=not game.neutral_site,
                 season=int(game.season),
                 week=int(game.week),
                 lookback_games=lookback_games,
@@ -827,7 +820,7 @@ def build_historical_training_rows(
         )
 
     return pd.DataFrame(rows).sort_values(
-        ["season", "week", "start_date", "game_id", "is_home"]
+        ["season", "week", "start_date", "game_id", "home_side"]
     ).reset_index(drop=True)
 
 
@@ -884,15 +877,15 @@ def train_and_validate_model(training_rows: pd.DataFrame, known: dict | None = N
     ))
 
     tested = training_rows.iloc[np.concatenate(picked)][[
-        "game_id", "season", "week", "team_id", "opponent_id", "team_name", "opponent_name", "is_home", "actual_points",
+        "game_id", "season", "week", "team_id", "opponent_id", "team_name", "opponent_name", "home_side", "actual_points",
     ]].reset_index(drop=True)
     tested["predicted_points"] = predicted
     tested["average_points"] = np.concatenate(average)
     tested["residual"] = tested["actual_points"] - predicted
 
     # Both teams' errors in the same game belong together.
-    paired = tested.pivot(index="game_id", columns="is_home", values="residual").rename(
-        columns={0.0: "away_residual", 1.0: "home_residual"}
+    paired = tested.pivot(index="game_id", columns="home_side", values="residual").rename(
+        columns={False: "away_residual", True: "home_residual"}
     )[["home_residual", "away_residual"]].dropna().reset_index()
     actual = tested["actual_points"]
     return ModelBundle(
@@ -955,7 +948,7 @@ def add_current_predictions(
             context,
             offense_team=int(game.home_id),
             defense_team=int(game.away_id),
-            is_home=True,
+            is_home=not game.neutral_site,
             season=season,
             week=week,
             lookback_games=lookback_games,
@@ -979,7 +972,7 @@ def add_current_predictions(
     # sklearn RandomForest remains CPU-based, but one batched call avoids many
     # tiny DataFrame allocations and predict() calls.
     X = pd.DataFrame(feature_rows, columns=FEATURE_COLUMNS)
-    predicted = expected_scores(model, X, games["neutral_site"])
+    predicted = np.maximum(model.predict(X).astype(float), 0.0).reshape(-1, 2)
 
     output_rows = []
     for index, (game_dict, home_features, away_features) in enumerate(pending):

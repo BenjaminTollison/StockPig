@@ -29,4 +29,4 @@ export const flag = value => value === true || (typeof value === "number" && val
 export const number = value => value === null || value === undefined ? NaN : Number(value);
 
 /** The layout of a kept file's rows. A copy with another layout is replaced by the shipped or published one. */
-export const layoutOf = key => key.startsWith("college-games") ? 2 : 1;
+export const layoutOf = key => key.startsWith("college-games") ? 3 : 1;

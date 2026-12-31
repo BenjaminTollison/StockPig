@@ -13,8 +13,8 @@ export const PLAY_COLUMNS = [
   "start.pos_team.id", "start.def_pos_team.id", "EPA", "pass", "rush", "sack", "turnover_vec", "penalty_no_play",
 ];
 export const GAME_COLUMNS = [
-  "game_id", "season", "week", "season_type", "start_date", "completed", "home_id", "home_team", "home_conference", "home_points",
-  "away_id", "away_team", "away_conference", "away_points", "conference_game", "neutral_site", "notes",
+  "game_id", "season", "week", "season_type", "start_date", "completed", "home_id", "home_team", "home_conference", "home_division", "home_points",
+  "away_id", "away_team", "away_conference", "away_division", "away_points", "conference_game", "neutral_site", "notes",
 ];
 export const TEAMS = {
   333: ["Alabama", "ALA"], 8: ["Arkansas", "ARK"], 2: ["Auburn", "AUB"], 57: ["Florida", "FLA"], 61: ["Georgia", "UGA"],
@@ -88,7 +88,8 @@ export function addUp(c) {
 export function readGames(c) {
   const DAY = 86400000, games = [];
   for (let i = 0; i < c.game_id.length; i++) {
-    const start = c.start_date[i] ? Date.parse(c.start_date[i]) : NaN;
+    const start = c.start_date[i] ? Date.parse(c.start_date[i]) : NaN, conferences = [c.away_conference[i] || "", c.home_conference[i] || ""];
+    const post = String(c.season_type[i]).toLowerCase() === "postseason";
     games.push({
       id: c.game_id[i], season: c.season[i], week: c.week[i], kind: String(c.season_type[i]).toLowerCase(), start: Number.isNaN(start) ? null : start,
       completed: flag(c.completed[i]) || (c.home_points[i] !== null && c.away_points[i] !== null),
@@ -98,7 +99,8 @@ export function readGames(c) {
       // Counts in the conference standing: its championship game doesn't.
       neutral: flag(c.neutral_site[i]),
       // A bowl's or playoff round's name. Regular-season games have none.
-      bowl: String(c.season_type[i]).toLowerCase() === "postseason" ? c.notes[i] || "" : undefined,
+      bowl: post ? c.notes[i] || "" : undefined, conferences: post ? conferences : undefined,
+      fbs: c.home_division[i] === "fbs" && c.away_division[i] === "fbs",
       conference: flag(c.conference_game[i]) && !(c.notes[i] || "").includes("Championship"),
     });
   }
@@ -122,8 +124,8 @@ export const secGame = game => game.sec[0] || game.sec[1] || SEC.has(game.home) 
 const playoffGame = game => /College Football Playoff/.test(game.bowl || "");
 /** Playoff games are listed before their teams are known. */
 const decided = game => [[game.home, game.home_team], [game.away, game.away_team]].every(([id, name]) => id > 0 && !/^TB[AD]$/i.test(name));
-/** What the app predicts: every game with an SEC team, and every playoff game. The forest learns from the first kind. */
-export const predictedGame = game => (secGame(game) || playoffGame(game)) && decided(game);
+/** What the app predicts: every game with an SEC team, and every top-division bowl and playoff game. The forest learns from the first kind. */
+export const predictedGame = game => (secGame(game) || (game.bowl !== undefined && game.fbs)) && decided(game);
 
 /** "College Football Playoff Quarterfinal at the Rose Bowl Presented by X" is "Playoff quarterfinal, Rose Bowl". */
 export function bowlName(note) {
@@ -196,6 +198,9 @@ function numbersOf(p, team, order) {
 const inputs = (p, team, other, home, order) =>
   [home ? 1 : 0, ...numbersOf(p, team, order).slice(0, OFFENCE), ...numbersOf(p, other, order).slice(OFFENCE)];
 
+/** At a neutral site both teams count as playing away. */
+const atHome = (game, home) => (game.neutral ? 0 : home);
+
 /** A week's games and every scored row before it, before any model is involved. */
 export function prepare(games, sums, season, week, settings) {
   const p = { season, week, settings, games, teams: teamGames(games, sums), kept: new Map(), rows: [] };
@@ -205,7 +210,7 @@ export function prepare(games, sums, season, week, settings) {
   for (const game of past) {
     const order = orderOf(game.season, game.week);
     for (const [team, other, home] of [[game.away, game.home, 0], [game.home, game.away, 1]]) {
-      const x = inputs(p, team, other, home, order);
+      const x = inputs(p, team, other, atHome(game, home), order);
       // No signal at all: the team has no earlier games in the loaded seasons.
       if (x.slice(1).some(value => value !== 0)) p.rows.push({ game, order, home, x, points: game.score[home ? 0 : 1] });
     }
@@ -217,14 +222,19 @@ export function prepare(games, sums, season, week, settings) {
 
 const lesson = rows => ({ x: Float64Array.from(rows.flatMap(row => row.x)), y: Float64Array.from(rows, row => row.points) });
 
+const bothInputs = (p, game, order) => [...inputs(p, game.home, game.away, atHome(game, 1), order), ...inputs(p, game.away, game.home, 0, order)];
+
 /** What to grow: the forest that predicts, and one for every past week from the games before it. */
 export function lessons(p) {
   const count = new Set(p.rows.map(row => row.game.id)).size;
   if (count < EARLIER_GAMES + 20) throw new Error(`Only ${count} historical games are available; choose an earlier first season.`);
-  const weeks = [];
-  for (const order of new Set(p.rows.map(row => row.order))) {
-    const past = p.rows.filter(row => row.order < order), asked = p.rows.filter(row => row.order === order);
-    if (new Set(past.map(row => row.game.id)).size >= EARLIER_GAMES) weeks.push({ rows: asked, ...lesson(past), asked: lesson(asked).x });
+  // Bowls without an SEC team are predicted as well, to show beside their results. They aren't learned from.
+  const others = p.games.filter(game => orderOf(game.season, game.week) < orderOf(p.season, p.week) && predictedGame(game) && !secGame(game) && game.score[0] !== null && game.score[1] !== null);
+  const weeks = [], orders = [...p.rows.map(row => row.order), ...others.map(game => orderOf(game.season, game.week))];
+  for (const order of [...new Set(orders)].sort((a, b) => a - b)) {
+    const past = p.rows.filter(row => row.order < order), asked = p.rows.filter(row => row.order === order), more = others.filter(game => orderOf(game.season, game.week) === order);
+    if (new Set(past.map(row => row.game.id)).size < EARLIER_GAMES) continue;
+    weeks.push({ rows: asked, more, ...lesson(past), asked: Float64Array.from([...asked.flatMap(row => row.x), ...more.flatMap(game => bothInputs(p, game, order))]) });
   }
   return { rules: RULES, rows: p.rows, final: lesson(p.rows), weeks };
 }
@@ -235,16 +245,27 @@ export function learned(p, lesson, forest, answers) {
     const plain = mean(week.y);
     return week.rows.map((row, k) => ({ game: row.game.id, home: row.home, actual: row.points, expected: answers[i][k], average: plain }));
   });
-  const pairs = new Map();
+  const pairs = new Map(), said = new Map();
   for (const row of tested) {
     if (!pairs.has(row.game)) pairs.set(row.game, []);
     pairs.get(row.game)[row.home ? 0 : 1] = row.actual - row.expected;
   }
   const errors = [...pairs.values()].filter(pair => pair[0] !== undefined && pair[1] !== undefined);
+  // What was predicted for past weeks, and how many error pairs were known by then.
+  let known = 0;
+  lesson.weeks.forEach((week, i) => {
+    const own = week.rows.map((row, k) => [row.game, row.home, answers[i][k]]), at = week.rows.length;
+    week.more.forEach((game, k) => own.push([game, 1, answers[i][at + 2 * k]], [game, 0, answers[i][at + 2 * k + 1]]));
+    for (const [game, home, points] of own) {
+      if (!said.has(game.id)) said.set(game.id, [null, null, known]);
+      said.get(game.id)[home ? 0 : 1] = Math.max(points, 0);
+    }
+    known += new Set(week.rows.map(row => row.game.id).filter(id => pairs.get(id)[0] !== undefined && pairs.get(id)[1] !== undefined)).size;
+  });
   const centre = mean(tested.map(row => row.actual)), spread = mean(tested.map(row => (row.actual - centre) ** 2));
   const at = row => `${row.game.season} Week ${row.game.week}`;
   return {
-    trees: forest.trees, errors, all_errors: errors.length >= MIN_ERRORS ? [] : tested.map(row => row.actual - row.expected),
+    trees: forest.trees, tested: Object.fromEntries([...said].filter(([, [home, away]]) => home !== null && away !== null)), errors, all_errors: errors.length >= MIN_ERRORS ? [] : tested.map(row => row.actual - row.expected),
     accuracy: [["This model", "expected"], ["League average", "average"]].map(([name, column]) => {
       const off = tested.map(row => row.actual - row[column]), squared = mean(off.map(error => error ** 2));
       return { Prediction: name, MAE: mean(off.map(Math.abs)), RMSE: Math.sqrt(squared), "R²": 1 - squared / spread, Games: pairs.size };
@@ -254,26 +275,32 @@ export function learned(p, lesson, forest, answers) {
   };
 }
 
-/** Every SEC game from the week on, with expected scores from the teams' numbers entering the week. */
+/** Every predicted game from the week on, with expected scores from the teams' numbers entering the week. */
 export function comingGames(p, trees) {
   const order = orderOf(p.season, p.week);
   const listed = p.games.filter(game => game.season === p.season && game.week >= p.week && predictedGame(game));
-  // Each game twice: as listed, and with the other team at home. At a neutral site neither is, so the two are averaged.
-  const x = Float64Array.from(listed.flatMap(game => [1, 0].flatMap(home => [...inputs(p, game.home, game.away, home, order), ...inputs(p, game.away, game.home, 1 - home, order)])));
-  const found = engine.predict(trees, x, WIDE);
-  const points = (game, at) => Math.max(game.neutral ? (found[at] + found[at + 2]) / 2 : found[at], 0);
-  return listed.map((game, i) => shown(game, [points(game, 4 * i), points(game, 4 * i + 1)])).sort(byKickoff);
+  const found = engine.predict(trees, Float64Array.from(listed.flatMap(game => bothInputs(p, game, order))), WIDE).map(points => Math.max(points, 0));
+  return listed.map((game, i) => shown(game, [found[2 * i], found[2 * i + 1]])).sort(byKickoff);
 }
+
+/** Games before the week, in this season and those tested, with what `tested` says was predicted for them, or null. */
+export function pastGames(p, tested) {
+  const seasons = new Set([p.season, ...p.games.filter(game => tested[game.id]).map(game => game.season)]);
+  return p.games.filter(game => seasons.has(game.season) && orderOf(game.season, game.week) < orderOf(p.season, p.week) && predictedGame(game))
+    .map(game => ({ ...shown(game, null), season: game.season, ...said(tested[game.id]) })).sort((a, b) => a.season - b.season || byKickoff(a, b));
+}
+/** Win chances need enough earlier errors. */
+const said = found => (found && found[2] >= MIN_ERRORS ? { expected: found.slice(0, 2), seen: found[2] } : {});
 
 const shown = (game, expected) => ({
   week: game.week, game_id: String(game.id), home: String(game.home), away: String(game.away), neutral: game.neutral,
-  bowl: game.bowl === undefined ? null : bowlName(game.bowl), regular: game.week <= PICKEM.last_week,
+  bowl: game.bowl === undefined ? null : bowlName(game.bowl), conferences: game.conferences || null, sec: secGame(game), playoff: playoffGame(game), regular: game.week <= PICKEM.last_week,
   kickoff: game.start === null ? null : new Date(game.start).toISOString().slice(0, 16) + "Z", expected, line: null,
   final: game.completed && game.score[0] !== null && game.score[1] !== null ? game.score : null,
 });
 const byKickoff = (a, b) => a.week - b.week || ((a.kickoff || "") < (b.kickoff || "") ? -1 : (a.kickoff || "") > (b.kickoff || "") ? 1 : 0) || (a.game_id < b.game_id ? -1 : 1);
 
-/** Once the regular season is over: the bowls and playoff games of earlier weeks, and the rounds still without teams. */
+/** Once the regular season is over: the playoff rounds still without teams. */
 export function postseason(p) {
   const season = p.games.filter(game => game.season === p.season);
   if (p.week <= Math.max(...season.filter(game => game.bowl === undefined).map(game => game.week))) return null;
@@ -283,11 +310,11 @@ export function postseason(p) {
     const kickoffs = open.filter(game => game.bowl.includes(round) && game.start !== null).map(game => game.start);
     if (listed < games) undecided.push({ round: bowlName("College Football Playoff " + round), games: games - listed, kickoff: kickoffs.length ? Math.min(...kickoffs) : null });
   }
-  return { earlier: season.filter(game => game.bowl !== undefined && game.week < p.week && predictedGame(game)).map(game => shown(game, null)).sort(byKickoff), undecided };
+  return { undecided };
 }
 
-/** Names of the listed opponents from outside the conference. */
-export const others = p => Object.fromEntries(p.games.filter(game => game.season === p.season && predictedGame(game))
+/** Names of the opponents from outside the conference, in every season that can be looked back on. The latest name wins. */
+export const others = p => Object.fromEntries(p.games.filter(predictedGame).sort((a, b) => a.season - b.season)
   .flatMap(game => [[game.home, game.home_team], [game.away, game.away_team]]).filter(([team]) => !SEC.has(team)));
 
 /** Every SEC team's own numbers entering the week. */

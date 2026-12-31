@@ -107,6 +107,7 @@ svg .side { font-weight: bold; }
 svg .axis { stroke: var(--rule); stroke-width: 1; }
 svg .grid { stroke: var(--hair); stroke-width: 1; }
 svg .mark { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
+svg .actual { stroke: var(--ink); stroke-width: 2.5; }
 svg .middle { fill: var(--wash); stroke: var(--hair); }
 .tie-fill { fill: var(--soft); }
 .home-fill { fill: var(--home); } .away-fill { fill: var(--away); }
@@ -133,3 +134,5 @@ nav #gear {
 nav button:focus-visible { outline: 2px solid var(--home); outline-offset: -3px; }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 .group th { text-align: left; padding-top: .8rem; }
+.week .row > label:first-child { flex: 0 0 6rem; }
+.week .chips { margin-top: .7rem; }

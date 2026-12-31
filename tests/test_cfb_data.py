@@ -42,8 +42,8 @@ class ColumnTests(unittest.TestCase):
                 for node in ast.walk(tree)
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
             }
-            # "status" is read from the schedule only.
-            used = (named & published) - {"status"}
+            # These are read from the schedule only.
+            used = (named & published) - {"status", "season_type"}
             self.assertEqual(used - set(cfb_data.PBP_COLUMNS), set(), name)
 
 

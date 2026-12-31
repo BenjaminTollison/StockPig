@@ -288,21 +288,55 @@ Object.assign(semifinal, { bowl: "Playoff semifinal, Rose Bowl", neutral: true }
 Object.assign(last_bowl, { bowl: "Liberty Bowl", neutral: true });
 bowls.college.rules.last_week = 13;
 bowls.college.last_plan_week = 13;
-bowls.college.postseason = { earlier: [{ ...first_bowl, week: 16, game_id: "early", bowl: "Sun Bowl", expected: null, kickoff: "2026-12-20T18:00Z" }], undecided: [{ round: "Playoff semifinal", games: 1, kickoff: null }] };
+bowls.college.past = [{ ...first_bowl, season: 2026, week: 16, game_id: "early", bowl: "Sun Bowl", expected: null, final: null, kickoff: "2026-12-20T18:00Z" }];
+Object.assign(first_bowl, { sec: false, playoff: true });
+Object.assign(second_bowl, { sec: true, playoff: false });
+bowls.college.games.forEach(game => { game.regular = false; });
+bowls.college.postseason = { undecided: [{ round: "Playoff semifinal", games: 1, kickoff: null }] };
 const season_end = await open({ ...usual, report: league => bowls[league] }, now);
 results.bowls = [await season_end.tab("college")];
 await season_end.press("Survival report");
 results.bowls.push(season_end.text());
 await season_end.press("bowls and playoffs");
 results.bowls.push(season_end.text());
+results.shown = [];
+for (const kind of ["SEC", "Playoff"]) { await season_end.press(kind); results.shown.push(season_end.text()); }
+
+// Looking back: the week before, the last Super Bowl, and back to now.
+const lookback = await open(usual, now), at_first = lookback.text(), marks = () => lookback.all(e => e.tag === "svg" && /^Chance of each/.test(e.attributes["aria-label"]))
+  .map(svg => svg.children.filter(e => e instanceof Element && e.attributes.class === "actual").length);
+await lookback.choose("Week", 16);
+results.weeks = [lookback.text(), lookback.text().split("How it did")[1].split("Point distributions")[0]];
+await lookback.choose("Season", 2025);
+results.weeks.push(lookback.text(), marks());
+await lookback.choose("Season", 2026);
+results.weeks.push(lookback.text(), at_first);
+
+// Two equal teams at a neutral site have equal chances, whatever the past errors of home sides.
+const level = structuredClone(file);
+Object.assign(level.nfl.games[0], { neutral: true, regular: false, expected: [20, 20] });
+const levelled = await open({ ...usual, report: league => level[league] }, now);
+results.even = levelled.look && /Wins .*?(\d+)% .*?(\d+)%/.exec(levelled.text()).slice(1, 3).map(value => value / 100);
+
+// Between two rounds of the playoffs, and after the last.
+results.between = [];
+for (const more of [{ waiting: "Wild Card", over: false }, { waiting: null, over: true }]) {
+  const pause = structuredClone(file);
+  Object.assign(pause.nfl, more);
+  pause.nfl.games = pause.nfl.games.filter(g => g.week === 17).map(g => ({ ...g, final: [20, 10] }));
+  results.between.push((await open({ ...usual, report: league => pause[league] }, now)).text());
+}
 
 // What counts as a predicted game, and what the playoff rounds are called.
 const league_model = await import(new URL("college.js", model));
-const listed = (week, home, away, bowl, more) => ({ season: 2026, id: week * 1000 + home + away, week, home, away, home_team: "H" + home, away_team: "A" + away, sec: [home === 333, false], score: [null, null], start: week * 6048e5, neutral: true, bowl, ...more });
+const listed = (week, home, away, bowl, more) => ({ season: 2026, id: week * 1000 + home + away, week, home, away, home_team: "H" + home, away_team: "A" + away, sec: [home === 333, false], score: [null, null], start: week * 6048e5, neutral: true, bowl, fbs: true, ...more });
 const cfp = "College Football Playoff ", season_games = [
   listed(15, 333, 900), listed(17, 901, 902, cfp + "First Round Game", { score: [7, 3], completed: true }), listed(18, 901, 903, cfp + "Quarterfinal at the Rose Bowl Presented by X"),
-  listed(18, 904, 905, "Sun Bowl"), listed(19, 333, 906, "Citrus Bowl"), listed(20, -1, -2, cfp + "Semifinal at the Fiesta Bowl", { home_team: "TBD" }),
+  listed(18, 904, 905, "Lower-division bowl", { fbs: false }), listed(19, 333, 906, "Citrus Bowl"), listed(20, -1, -2, cfp + "Semifinal at the Fiesta Bowl", { home_team: "TBD" }),
 ];
+results.looked_back = league_model.pastGames({ season: 2026, week: 18, games: season_games }, { [season_games[1].id]: [20, 10, 30], [season_games[0].id]: [20, 10, 5] });
+const older = [[2026, 700, "New name"], [2025, 700, "Old name"], [2025, 2628, "TCU"]].map(([season, id, name]) => ({ ...listed(19, id, 901, "Alamo Bowl", { home_team: name, away_team: "Other" }), season }));
+results.names = league_model.others({ season: 2026, week: 18, games: older });
 const summed = week => league_model.postseason({ season: 2026, week, games: season_games });
 results.postseason = [season_games.map(league_model.predictedGame), summed(15), summed(18),
   [cfp + "Quarterfinal at the Rose Bowl Presented by X", cfp + "National Championship Presented by AT&T", cfp + "First Round Game", "Las Vegas Bowl Presented by AWM"].map(league_model.bowlName)];

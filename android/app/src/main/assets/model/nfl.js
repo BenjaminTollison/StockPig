@@ -51,9 +51,11 @@ export const seasonsNeeded = (season, settings) => {
   return Array.from({ length: season - first + 1 }, (_, i) => first + i);
 };
 const orderOf = (season, week) => season * LAST_WEEK + week;
+const MIN_CHANCES = 20;
+const ROUNDS = ["Wild Card", "Divisional", "Conference", "Super Bowl"];
 const regularWeeks = season => season >= 2021 ? 18 : 17;
 export const weekName = (season, week) =>
-  week > regularWeeks(season) ? ["Wild Card", "Divisional", "Conference", "Super Bowl"][week - regularWeeks(season) - 1] : `Week ${week}`;
+  week > regularWeeks(season) ? ROUNDS[week - regularWeeks(season) - 1] : `Week ${week}`;
 
 /** One season's plays, added up: [[game, team, nine totals]]. */
 export function addUp(c) {
@@ -218,16 +220,19 @@ export function learned(p, lesson, forest, answers) {
     const [home, away] = [expected.get(2 * g), expected.get(2 * g + 1)], [homeScore, awayScore] = [p.points[2 * g], p.points[2 * g + 1]];
     const spread = number(game.spread_line), total = number(game.total_line);
     tested.push({
-      season: game.season, week: game.week, expected: [home, away], score: [homeScore, awayScore],
+      id: game.game_id, season: game.season, week: game.week, expected: [home, away], score: [homeScore, awayScore],
       average: [average.get(2 * g), average.get(2 * g + 1)],
       line: Number.isNaN(spread + total) ? null : [(total + spread) / 2, (total - spread) / 2],
       error: [homeScore - home, awayScore - away],
     });
   });
+  // What was predicted for past weeks, and how many errors were known by then.
+  const orders = tested.map(game => orderOf(game.season, game.week)), said = {};
+  tested.forEach((game, i) => { said[game.id] = [...game.expected, orders.indexOf(orders[i])]; });
   if (tested.length < MIN_TESTED) throw new Error(`There aren't enough tested games before ${p.season} ${weekName(p.season, p.week)}.`);
   const at = r => { const game = p.games[r >> 1]; return `${game.season} ${weekName(game.season, game.week)}`; };
   return {
-    trees: forest.trees, errors: tested.map(game => game.error), accuracy: accuracy(tested), by_season: bySeason(tested),
+    trees: forest.trees, tested: said, errors: tested.map(game => game.error), accuracy: accuracy(tested), by_season: bySeason(tested),
     ...reliability(tested), importance: effects(forest, lesson.final.x),
     facts: { scores: lesson.rows.length, from: at(lesson.rows[0]), to: at(lesson.rows.at(-1)), average_points: mean(lesson.final.y) },
   };
@@ -321,16 +326,38 @@ export function comingGames(p, trees) {
   const games = [];
   for (let i = 0; i < rows.length; i += 2) {
     const game = p.games[rows[i] >> 1];
-    games.push({
-      week: game.week, game_id: game.game_id, home: game.home, away: game.away, neutral: game.location === "Neutral",
-      regular: game.game_type === "REG", kickoff: kickoff(game.gameday, game.gametime), expected: [predicted[i], predicted[i + 1]],
-      line: [game.spread_line, game.total_line], final: game.home_score === null || game.away_score === null ? null : [game.home_score, game.away_score],
-      sort: [game.week, game.gameday || "", game.gametime || "", game.game_id],
-    });
+    games.push(shown(game, [predicted[i], predicted[i + 1]]));
   }
+  return inOrder(games);
+}
+
+const shown = (game, expected) => ({
+  week: game.week, game_id: game.game_id, home: game.home, away: game.away, neutral: game.location === "Neutral",
+  regular: game.game_type === "REG", kickoff: kickoff(game.gameday, game.gametime), expected,
+  line: [game.spread_line, game.total_line], final: game.home_score === null || game.away_score === null ? null : [game.home_score, game.away_score],
+  sort: [game.week, game.gameday || "", game.gametime || "", game.game_id],
+});
+function inOrder(games) {
   games.sort((a, b) => { for (let k = 0; k < 4; k++) if (a.sort[k] !== b.sort[k]) return a.sort[k] < b.sort[k] ? -1 : 1; return 0; });
   games.forEach(game => delete game.sort);
   return games;
+}
+
+/** Games before the week, in this season and those tested, with what `tested` says was predicted for them, or null. */
+export function pastGames(p, tested) {
+  const seasons = new Set([p.season, ...p.games.filter(game => tested[game.game_id]).map(game => game.season)]);
+  return [...seasons].sort().flatMap(season => inOrder(p.games.filter(game => game.season === season && game.order < p.target).map(game => {
+    const said = tested[game.game_id];
+    // Win chances need enough earlier errors.
+    return { ...shown(game, null), season, ...(said && said[2] >= MIN_CHANCES ? { expected: said.slice(0, 2), seen: said[2] } : {}) };
+  })));
+}
+
+/** Between two rounds: the next one's name while its games aren't listed yet. `over` after the Super Bowl. */
+export function nextRound(games, season, week) {
+  const listed = games.filter(game => game.season === season), last = regularWeeks(season) + ROUNDS.length;
+  if (week < regularWeeks(season) || listed.some(game => game.week > week || game.home_score === null)) return { waiting: null, over: false };
+  return week >= last ? { waiting: null, over: true } : { waiting: weekName(season, week + 1), over: false };
 }
 
 /** Final scores known entering the week, by game: what a saved model remembers having seen. */
