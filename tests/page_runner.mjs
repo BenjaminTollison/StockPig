@@ -280,6 +280,33 @@ results.gap = await later_week.tab("college");
 gap.college.games = [];
 results.none = await (await open({ ...usual, report: league => gap[league] }, now)).tab("college");
 
+// The bowls and playoffs: every game to come, whatever its week, then the finished ones and the rounds without teams.
+const bowls = structuredClone(file), [first_bowl, second_bowl, semifinal, last_bowl] = bowls.college.games;
+Object.assign(first_bowl, { final: [21, 14], bowl: "Citrus Bowl", neutral: true });
+Object.assign(second_bowl, { bowl: "Gator Bowl", neutral: true });
+Object.assign(semifinal, { bowl: "Playoff semifinal, Rose Bowl", neutral: true });
+Object.assign(last_bowl, { bowl: "Liberty Bowl", neutral: true });
+bowls.college.rules.last_week = 13;
+bowls.college.last_plan_week = 13;
+bowls.college.postseason = { earlier: [{ ...first_bowl, week: 16, game_id: "early", bowl: "Sun Bowl", expected: null, kickoff: "2026-12-20T18:00Z" }], undecided: [{ round: "Playoff semifinal", games: 1, kickoff: null }] };
+const season_end = await open({ ...usual, report: league => bowls[league] }, now);
+results.bowls = [await season_end.tab("college")];
+await season_end.press("Survival report");
+results.bowls.push(season_end.text());
+await season_end.press("bowls and playoffs");
+results.bowls.push(season_end.text());
+
+// What counts as a predicted game, and what the playoff rounds are called.
+const league_model = await import(new URL("college.js", model));
+const listed = (week, home, away, bowl, more) => ({ season: 2026, id: week * 1000 + home + away, week, home, away, home_team: "H" + home, away_team: "A" + away, sec: [home === 333, false], score: [null, null], start: week * 6048e5, neutral: true, bowl, ...more });
+const cfp = "College Football Playoff ", season_games = [
+  listed(15, 333, 900), listed(17, 901, 902, cfp + "First Round Game", { score: [7, 3], completed: true }), listed(18, 901, 903, cfp + "Quarterfinal at the Rose Bowl Presented by X"),
+  listed(18, 904, 905, "Sun Bowl"), listed(19, 333, 906, "Citrus Bowl"), listed(20, -1, -2, cfp + "Semifinal at the Fiesta Bowl", { home_team: "TBD" }),
+];
+const summed = week => league_model.postseason({ season: 2026, week, games: season_games });
+results.postseason = [season_games.map(league_model.predictedGame), summed(15), summed(18),
+  [cfp + "Quarterfinal at the Rose Bowl Presented by X", cfp + "National Championship Presented by AT&T", cfp + "First Round Game", "Las Vegas Bowl Presented by AWM"].map(league_model.bowlName)];
+
 // Offline: the last good copy stays and says so.
 const alone = await open({ ...usual, refresh: { changed: false, problem: "no connection", checked: 0 } }, now);
 results.offline = [alone.text(), await alone.gear()];

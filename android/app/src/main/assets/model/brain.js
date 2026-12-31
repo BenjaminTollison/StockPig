@@ -3,6 +3,7 @@
 
 import * as engine from "./engine.js";
 import * as nfl from "./nfl.js";
+import { layoutOf } from "./files.js";
 import * as college from "./college.js";
 import * as learn from "./learn.js";
 import * as ranking from "./ranking.js";
@@ -86,7 +87,7 @@ async function rowsOf(key) {
   if (!files.has(key)) {
     let kept = await store.getOr("files", key, "unreadable");
     const unreadable = kept === "unreadable";
-    if (kept?.version !== VERSION) kept = null;
+    if (kept?.version !== layoutOf(key)) kept = null;
     if (!kept && packed.files.includes(key)) kept = await (await fetch(`../pack/${key}.json`)).json();
     // Only for now: the next question tries to read the kept copy again.
     if (unreadable) return kept || null;
@@ -163,7 +164,7 @@ async function update(league, key, old, said) {
     if (found.etag === kept?.etag) {
       // The copy shipped with the app is the current one, so it replaces the one that can't be read.
       if (standIn) {
-        const file = { ...kept, version: VERSION };
+        const file = { ...kept, version: layoutOf(key) };
         await store.put("files", key, file);
         files.set(key, file);
       }
@@ -172,7 +173,7 @@ async function update(league, key, old, said) {
     if (!reader || reader.stopped) reader = new Crew(1);
     const rows = await reader.run("read", { league, plays: key.includes("-plays-"), key, etag: found.etag, size: found.size });
     if (!rows.length) throw new Error("The published file is empty.");
-    const file = { version: VERSION, etag: found.etag, rows };
+    const file = { version: layoutOf(key), etag: found.etag, rows };
     await store.put("files", key, file);
     files.set(key, file);
     said.changed = true;
@@ -192,7 +193,7 @@ async function updatePolls(season, week, said) {
     if (answer.status !== 200) return;
     const found = ranking.readPolls(await answer.json(), season, week);
     if (!found.same_as && !Object.keys(found.polls).length) return;
-    const file = { version: VERSION, rows: { ...found, settled: kickoff !== null && Date.now() > kickoff + SETTLED } };
+    const file = { version: layoutOf(key), rows: { ...found, settled: kickoff !== null && Date.now() > kickoff + SETTLED } };
     await store.put("files", key, file);
     files.set(key, file);
     said.changed = true;
@@ -241,12 +242,13 @@ async function report(league) {
     last_plan_week: league === "nfl" ? Math.max(...now.games.filter(game => game.game_type === "REG").map(game => game.week)) : model.PICKEM.last_week,
     rules: model.PICKEM, stats_through: model.through(p), rankings: null,
     teams: Object.entries(model.TEAMS).map(([id, name]) => ({ id, name: [name].flat()[0], short: league === "nfl" ? id : name[1] })),
-    others: league === "nfl" ? {} : model.others(p), labels: model.LABELS, model: null,
+    others: league === "nfl" ? {} : model.others(p), labels: model.LABELS, model: null, postseason: league === "nfl" ? null : model.postseason(p),
   };
   const names = Object.keys(model.LABELS).filter(name => !["home", "is_home", "rating"].includes(name));
   out.input_names = names.map(name => model.LABELS[name]);
   const ahead = weeks.filter(w => w >= week).map(w => [w, weekGames(league, { ...now, week: w })]);
   [out.schedule_week, out.schedule] = ahead.find(([, games]) => games.length) || [week, []];
+  if (out.postseason) out.schedule = ahead.flatMap(([, games]) => games).filter(game => !game.final).sort((a, b) => ((a.kickoff || "~") < (b.kickoff || "~") ? -1 : 1));
   if (saved) {
     const { trees, ...made } = saved.made, { results, ...record } = saved.record;
     Object.assign(out, made, {
@@ -259,8 +261,8 @@ async function report(league) {
 }
 
 /** This week's games, for the page before there is a model. */
-const weekGames = (league, { week, games }) => games.filter(game => game.week === week && (league === "nfl" || college.secGame(game)))
-  .map(game => ({ away: game.away_team, home: game.home_team, neutral: game.location === "Neutral", kickoff: league === "nfl" ? nfl.kickoff(game.gameday, game.gametime) : game.start && new Date(game.start).toISOString() }));
+const weekGames = (league, { week, games }) => games.filter(game => game.week === week && (league === "nfl" || college.predictedGame(game)))
+  .map(game => ({ away: game.away_team, home: game.home_team, neutral: league === "nfl" ? game.location === "Neutral" : game.neutral, kickoff: league === "nfl" ? nfl.kickoff(game.gameday, game.gametime) : game.start && new Date(game.start).toISOString(), final: league !== "nfl" && game.completed }));
 
 /** The model's order of the teams beside the actual ones, all entering the same week. */
 async function ranked(league, p, games, sums, trees) {

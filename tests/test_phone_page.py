@@ -142,6 +142,27 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("There are no SEC games in Week 17", self.results["gap"])
         self.assertIn("No more games are listed this season.", self.results["none"])
 
+    def test_the_bowls_and_playoffs(self):
+        page, survival, again = self.results["bowls"]
+        self.assertIn("College Football Score Predictor, Bowls and Playoffs, 2026", page)
+        self.assertIn("We predict 4 bowl and playoff games", page)
+        ahead, over = page.split("Games to come")[1].split("Finished games")
+        for name in ("Gator Bowl", "Playoff semifinal, Rose Bowl", "Liberty Bowl", "Teams to be decided"):
+            self.assertIn(name, ahead)
+        self.assertNotIn("Citrus Bowl", ahead)
+        self.assertLess(over.index("Citrus Bowl"), over.index("Sun Bowl"))
+        self.assertIn("Your pick'em season ended with Week 13.", survival)
+        self.assertEqual(again, page)
+
+    def test_which_college_games_are_predicted(self):
+        predicted, regular, bowls, names = self.results["postseason"]
+        self.assertEqual(predicted, [True, True, True, False, True, False])
+        self.assertIsNone(regular)
+        self.assertEqual([(game["bowl"], game["final"], game["expected"]) for game in bowls["earlier"]], [("Playoff first round", [7, 3], None)])
+        self.assertEqual([(row["round"], row["games"], row["kickoff"] is None) for row in bowls["undecided"]],
+                         [("Playoff quarterfinal", 3, True), ("Playoff semifinal", 2, False), ("Playoff final", 1, True)])
+        self.assertEqual(names, ["Playoff quarterfinal, Rose Bowl", "Playoff final", "Playoff first round", "Las Vegas Bowl"])
+
     def test_a_damaged_saved_piece_does_not_hide_the_rest(self):
         self.assertEqual(self.results["unreadable"], [["first", "third"], True, None])
 

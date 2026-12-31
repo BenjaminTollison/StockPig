@@ -27,3 +27,6 @@ export async function readColumns(file, names) {
 /** Flags come as true/false or as 1/0. */
 export const flag = value => value === true || (typeof value === "number" && value !== 0 && !Number.isNaN(value));
 export const number = value => value === null || value === undefined ? NaN : Number(value);
+
+/** The layout of a kept file's rows. A copy with another layout is replaced by the shipped or published one. */
+export const layoutOf = key => key.startsWith("college-games") ? 2 : 1;

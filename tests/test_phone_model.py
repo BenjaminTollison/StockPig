@@ -131,6 +131,10 @@ class PhoneModelTests(unittest.TestCase):
                     data.context, data.schedule, bundle.model, season, week, last, settings.lookback_games
                 ).set_index("game_id")
                 self.assertEqual({int(game["game_id"]) for game in found["games"]}, set(games.index))
+                self.assertEqual({int(game["game_id"]) for game in found["games"] if game["neutral"]}, set(games.index[games["neutral"]]))
+                # Playoff games without an SEC team are predicted too.
+                sec = {str(team) for team in survival_plan.SEC_TEAMS}
+                self.assertTrue(any(sec.isdisjoint((game["home"], game["away"])) for game in found["games"]))
                 for game in found["games"]:
                     self.close(game["expected"], games.loc[int(game["game_id"]), ["expected_home", "expected_away"]])
                     self.assertEqual(game["week"], games.loc[int(game["game_id"]), "week"])
