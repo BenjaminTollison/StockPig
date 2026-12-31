@@ -10,6 +10,8 @@ import pandas as pd
 import streamlit as st
 
 import predictor_core_gpu as predictor
+import score_outcomes
+from cfb_data import load_schedule
 
 
 # =============================================================================
@@ -23,7 +25,6 @@ DOUBLE_PICK_WEEKS = {1, 6, 7}
 
 TRAIN_START_SEASON = predictor.TRAIN_START_SEASON
 DEFAULT_LOOKBACK_GAMES = predictor.LOOKBACK_GAMES
-PICKEM_MONTE_CARLO_SIMS = 2_000_000
 
 SEC_TEAMS = {
     333: ("Alabama", "ALA"),
@@ -56,8 +57,7 @@ TEAM_NAME_TO_ID = {
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_schedule_only(season: int) -> pd.DataFrame:
-    raw = predictor._load_cfb_schedule([int(season)])
-    return predictor.normalize_schedule(raw)
+    return load_schedule([int(season)], predictor.normalize_schedule)
 
 
 def required_picks_for_week(week: int) -> int:
@@ -85,7 +85,7 @@ def build_weekly_win_probabilities(
     lookback_games: int,
     progress_callback=None,
 ) -> pd.DataFrame:
-    """Build all future matchup features once, then batch predict/simulate them."""
+    """Build all future matchup features once, then predict and score them in one batch."""
     context = predictor.make_feature_context(pbp)
     rows: list[dict] = []
     feature_rows: list[dict] = []
@@ -163,19 +163,14 @@ def build_weekly_win_probabilities(
     expected_away = predicted[:, 1]
 
     if progress_callback is not None:
-        device = predictor.accelerator_name()
-        progress_callback(65, f"Simulating {len(game_records):,} games on {device}...")
+        progress_callback(65, f"Calculating win probabilities for {len(game_records):,} games...")
 
-    # One matrix-shaped Monte Carlo call uses the RX 9070 XT efficiently and
-    # avoids a separate GPU kernel launch for every game.
-    home_scores, away_scores = predictor.simulate_games_from_residuals(
+    home_scores, away_scores = score_outcomes.games_outcomes(
         expected_home=expected_home,
         expected_away=expected_away,
         bundle=bundle,
-        n=PICKEM_MONTE_CARLO_SIMS,
-        seed=(predictor.RANDOM_SEED + int(season) * 100_003 + int(planning_start_week)),
     )
-    home_win, away_win, tie_prob = predictor.game_probabilities_batch(
+    home_win, away_win, tie_prob = score_outcomes.game_probabilities_batch(
         home_scores,
         away_scores,
     )
@@ -233,7 +228,7 @@ def build_weekly_win_probabilities(
             )
 
     if progress_callback is not None:
-        progress_callback(100, "Future schedule simulation complete.")
+        progress_callback(100, "Future schedule probabilities complete.")
 
     return (
         pd.DataFrame(rows)
@@ -456,11 +451,6 @@ def recommendation_table(
 
 st.title("🏆 SEC Fantasy Pick'em Optimizer")
 
-if predictor.GPU_ACCELERATION_AVAILABLE:
-    st.caption(f"⚡ Monte Carlo accelerator: {predictor.accelerator_name()} (ROCm/PyTorch)")
-else:
-    st.caption("Monte Carlo accelerator: CPU fallback")
-
 st.caption(
     "Choose the sequence of SEC teams that maximizes the model-estimated "
     "probability of surviving the remaining regular season."
@@ -583,11 +573,6 @@ if isinstance(legacy_result, dict) and "bundle" in legacy_result:
 if legacy_model_cache is not None:
     del legacy_model_cache
 gc.collect()
-try:
-    if predictor.torch is not None and predictor.torch.cuda.is_available():
-        predictor.torch.cuda.empty_cache()
-except Exception:
-    pass
 
 
 run_key = (
@@ -674,6 +659,10 @@ if execute:
         "r2": float(bundle.r2),
         "validation_rows": int(bundle.validation_rows),
     }
+    precision_note = score_outcomes.precision_note(
+        bundle.paired_residuals,
+        bundle.all_residuals,
+    )
     training_rows_count = int(len(training_rows))
 
     probability_progress = st.progress(
@@ -730,6 +719,7 @@ if execute:
             "season_survival": float(season_survival),
             "training_rows_count": training_rows_count,
             "validation_metrics": validation_metrics,
+            "precision_note": precision_note,
             "feature_store_path": str(feature_store_path),
         }
 
@@ -751,11 +741,6 @@ if execute:
         pass
 
     gc.collect()
-    try:
-        if predictor.torch is not None and predictor.torch.cuda.is_available():
-            predictor.torch.cuda.empty_cache()
-    except Exception:
-        pass
 
 
 result = st.session_state.get("_pickem_result")
@@ -868,9 +853,10 @@ This is mathematically equivalent to maximizing the product above.
 
     st.warning(
         "The season-survival calculation treats outcomes in different games "
-        "as independent. The Monte Carlo model captures prediction-error "
+        "as independent. The model captures prediction-error "
         "uncertainty within each game, but it does not model cross-game "
-        "correlation such as shared weather or conference-wide shocks."
+        "correlation such as shared weather or conference-wide shocks. "
+        + result["precision_note"]
     )
 
 elif not execute:

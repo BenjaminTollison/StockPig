@@ -12,6 +12,8 @@ import pandas as pd
 import streamlit as st
 
 import predictor_core_gpu as predictor
+import score_outcomes
+from cfb_data import load_schedule
 
 
 # =============================================================================
@@ -22,12 +24,6 @@ SEASON_WEEKS = list(range(1, 14))
 DOUBLE_PICK_WEEKS = {1, 6, 7}
 TRAIN_START_SEASON = predictor.TRAIN_START_SEASON
 DEFAULT_LOOKBACK_GAMES = predictor.LOOKBACK_GAMES
-PICKEM_MONTE_CARLO_SIMS = (
-    2_000_000
-    if predictor.GPU_ACCELERATION_AVAILABLE
-    else 30_000
-)
-SCORE_GRAPH_MONTE_CARLO_SIMS = predictor.MONTE_CARLO_SIMS
 SEC_TEAMS = {
     333: ("Alabama", "ALA"),
     8: ("Arkansas", "ARK"),
@@ -74,8 +70,7 @@ DEFENSE_QUALITY = {
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_schedule_only(season: int) -> pd.DataFrame:
-    raw = predictor._load_cfb_schedule([int(season)])
-    return predictor.normalize_schedule(raw)
+    return load_schedule([int(season)], predictor.normalize_schedule)
 
 
 def required_picks_for_week(week: int) -> int:
@@ -234,7 +229,7 @@ def build_weekly_win_probabilities(
     include_completed_games: bool = False,
     progress_callback=None,
 ) -> pd.DataFrame:
-    """Freeze team information at the planning week and simulate Weeks N-13."""
+    """Freeze team information at the planning week and score Weeks N-13."""
     context = predictor.make_feature_context(pbp)
     rows: list[dict] = []
     feature_rows: list[dict] = []
@@ -324,21 +319,15 @@ def build_weekly_win_probabilities(
     if progress_callback is not None:
         progress_callback(
             65,
-            f"Simulating {len(game_records):,} games on {predictor.accelerator_name()}...",
+            f"Calculating win probabilities for {len(game_records):,} games...",
         )
 
-    home_scores, away_scores = predictor.simulate_games_from_residuals(
+    home_scores, away_scores = score_outcomes.games_outcomes(
         expected_home=expected_home,
         expected_away=expected_away,
         bundle=bundle,
-        n=PICKEM_MONTE_CARLO_SIMS,
-        seed=(
-            predictor.RANDOM_SEED
-            + int(season) * 100_003
-            + int(planning_start_week)
-        ),
     )
-    home_win, away_win, tie_prob = predictor.game_probabilities_batch(
+    home_win, away_win, tie_prob = score_outcomes.game_probabilities_batch(
         home_scores,
         away_scores,
     )
@@ -649,7 +638,7 @@ def build_recommended_pick_score_charts(
 ) -> list[dict]:
     """Build two-team score distributions for this week's recommended pick(s).
 
-    Uses the same residual Monte Carlo + score_distribution path as
+    Uses the same exact outcomes + score_distribution path as
     score_predictor_gpu.py.  The projected winner is labeled blue in the
     display layer and the projected loser red.
     """
@@ -686,17 +675,10 @@ def build_recommended_pick_score_charts(
             recommended_scores_are_home = False
             matchup_label = f"{recommended_team} @ {opponent_team}"
 
-        game_id = int(row["game_id"])
-        home_scores, away_scores = predictor.simulate_game_from_residuals(
+        home_scores, away_scores = score_outcomes.game_outcomes(
             expected_home=expected_home,
             expected_away=expected_away,
             bundle=bundle,
-            n=int(SCORE_GRAPH_MONTE_CARLO_SIMS),
-            seed=(
-                predictor.RANDOM_SEED
-                + int(planning_start_week) * 10_007
-                + game_id % 100_000
-            ),
         )
 
         recommended_scores = (
@@ -706,21 +688,21 @@ def build_recommended_pick_score_charts(
             away_scores if recommended_scores_are_home else home_scores
         )
 
-        recommended_distribution = predictor.score_distribution(
+        recommended_distribution = score_outcomes.score_distribution(
             recommended_scores
         )
-        opponent_distribution = predictor.score_distribution(
+        opponent_distribution = score_outcomes.score_distribution(
             opponent_scores
         )
 
-        recommended_p10 = predictor.score_percentile(
+        recommended_p10 = score_outcomes.score_percentile(
             recommended_scores, 10
         )
-        recommended_p90 = predictor.score_percentile(
+        recommended_p90 = score_outcomes.score_percentile(
             recommended_scores, 90
         )
-        opponent_p10 = predictor.score_percentile(opponent_scores, 10)
-        opponent_p90 = predictor.score_percentile(opponent_scores, 90)
+        opponent_p10 = score_outcomes.score_percentile(opponent_scores, 10)
+        opponent_p90 = score_outcomes.score_percentile(opponent_scores, 90)
 
         # Merge both distributions onto one score axis so Streamlit and the
         # printable SVG use exactly the same data.
@@ -794,18 +776,6 @@ def build_recommended_pick_score_charts(
             }
         )
 
-        del recommended_scores
-        del opponent_scores
-        del home_scores
-        del away_scores
-
-    gc.collect()
-    try:
-        if predictor.torch is not None and predictor.torch.cuda.is_available():
-            predictor.torch.cuda.empty_cache()
-    except Exception:
-        pass
-
     return charts
 
 
@@ -813,7 +783,7 @@ def _score_distribution_svg(chart: dict) -> str:
     """Render winner (blue) and loser (red) on one print-safe SVG chart."""
     comparison = chart["comparison_distribution"].copy()
     if comparison.empty:
-        return "<p>No simulated score distribution is available.</p>"
+        return "<p>No score distribution is available.</p>"
 
     winner_team = str(chart["winner_team"])
     loser_team = str(chart["loser_team"])
@@ -829,7 +799,7 @@ def _score_distribution_svg(chart: dict) -> str:
     )
     comparison = comparison.dropna().sort_values("Score")
     if comparison.empty:
-        return "<p>No simulated score distribution is available.</p>"
+        return "<p>No score distribution is available.</p>"
 
     scores = comparison["Score"].to_numpy(dtype=float)
     winner_probabilities = comparison[winner_team].to_numpy(dtype=float)
@@ -948,7 +918,7 @@ def _score_distribution_svg(chart: dict) -> str:
 
     return (
         f'<div class="score-chart-block">'
-        f'<h3>{matchup} simulated score distributions</h3>'
+        f'<h3>{matchup} score distributions</h3>'
         f'<p class="muted">'
         f'<strong style="color:#4c78a8">{winner_label}</strong>: '
         f'expected {float(chart["winner_expected_score"]):.1f}, '
@@ -960,7 +930,7 @@ def _score_distribution_svg(chart: dict) -> str:
         f'{float(chart["loser_p90"]):.0f}'
         f'</p>'
         f'<svg viewBox="0 0 {int(width)} {int(height)}" '
-        f'role="img" aria-label="{matchup} simulated score distributions">'
+        f'role="img" aria-label="{matchup} score distributions">'
         + legend
         + "".join(y_ticks)
         + "".join(winner_bars)
@@ -970,7 +940,7 @@ def _score_distribution_svg(chart: dict) -> str:
           f'stroke="#444" stroke-width="1" />'
         + "".join(x_ticks)
         + f'<text x="{left + plot_width / 2:.2f}" y="{height - 1:.2f}" '
-          f'text-anchor="middle" font-size="11">Simulated team score</text>'
+          f'text-anchor="middle" font-size="11">Team score</text>'
         + "</svg></div>"
     )
 
@@ -1010,6 +980,7 @@ def build_print_report(
     overall_survival: float,
     goal_survival: float,
     validation_metrics: dict[str, float],
+    precision_note: str,
 ) -> str:
     used_text = (
         ", ".join(html.escape(name) for name in already_used_names)
@@ -1166,7 +1137,7 @@ def build_print_report(
 <h2>4. Week {int(planning_start_week)} Score Predictor</h2>
 {_table_html(score_predictions)}
 
-<h2>Recommended Pick Score Simulation</h2>
+<h2>Recommended Pick Score Distribution</h2>
 <p class="muted">
 Each graph compares both teams in the recommended matchup. Blue is the
 model-projected winner and red is the projected loser. Double-pick weeks show
@@ -1179,6 +1150,7 @@ two matchup graphs.
 Probabilities are model estimates. Future-week features are frozen at the
 planning week so later results do not leak into the plan. Cross-game outcomes
 are treated as independent when multiplying survival probabilities.
+{html.escape(precision_note)}
 </p>
 </body>
 </html>
@@ -1196,14 +1168,6 @@ st.caption(
     "predictor, a full-season survival plan, a goal-week survival plan, and a "
     "print-friendly downloadable report."
 )
-
-if predictor.GPU_ACCELERATION_AVAILABLE:
-    st.caption(
-        f"⚡ Monte Carlo accelerator: {predictor.accelerator_name()} "
-        "(ROCm/PyTorch)"
-    )
-else:
-    st.caption("Monte Carlo accelerator: CPU fallback")
 
 st.info(
     "League rules: one SEC team per week, except Weeks 1, 6, and 7 require "
@@ -1395,11 +1359,6 @@ if legacy_model_cache is not None:
 if legacy_historical_cache is not None:
     del legacy_historical_cache
 gc.collect()
-try:
-    if predictor.torch is not None and predictor.torch.cuda.is_available():
-        predictor.torch.cuda.empty_cache()
-except Exception:
-    pass
 
 
 run_key = (
@@ -1487,6 +1446,10 @@ if execute:
         "r2": float(bundle.r2),
         "validation_rows": int(bundle.validation_rows),
     }
+    precision_note = score_outcomes.precision_note(
+        bundle.paired_residuals,
+        bundle.all_residuals,
+    )
     training_rows_count = int(len(training_rows))
 
     ranking_progress = st.progress(
@@ -1581,6 +1544,7 @@ if execute:
             overall_survival=overall_survival,
             goal_survival=goal_survival,
             validation_metrics=validation_metrics,
+            precision_note=precision_note,
         )
 
         st.session_state["_survival_report_result"] = {
@@ -1595,6 +1559,7 @@ if execute:
             "recommended_score_charts": recommended_score_charts,
             "training_rows_count": training_rows_count,
             "validation_metrics": validation_metrics,
+            "precision_note": precision_note,
             "feature_store_path": str(feature_store_path),
             "appended_feature_rows": int(appended_feature_rows),
             "report_html": report_html,
@@ -1613,11 +1578,6 @@ if execute:
         pass
 
     gc.collect()
-    try:
-        if predictor.torch is not None and predictor.torch.cuda.is_available():
-            predictor.torch.cuda.empty_cache()
-    except Exception:
-        pass
 
 
 result = st.session_state.get("_survival_report_result")
@@ -1693,11 +1653,11 @@ if result is not None and result.get("key") == run_key:
             use_container_width=True,
         )
 
-    st.markdown("#### Recommended pick score simulation")
+    st.markdown("#### Recommended pick score distribution")
     score_charts = result.get("recommended_score_charts", [])
     st.caption(
-        "Both teams use the same Monte Carlo simulation as "
-        "score_predictor_gpu.py. Blue is the model-projected winner; red is "
+        "Both teams use the same held-out prediction errors as the Score "
+        "Predictor. Blue is the model-projected winner; red is "
         "the projected loser."
     )
 
@@ -1753,7 +1713,7 @@ if result is not None and result.get("key") == run_key:
     )
     st.caption(
         "The report inserts page breaks between Rankings, the two Best Plan "
-        "tables, and the Week score predictor + simulation graph(s). Open it "
+        "tables, and the Week score predictor + distribution graph(s). Open it "
         "in a browser and use Print → Save as PDF."
     )
 
@@ -1793,7 +1753,8 @@ if result is not None and result.get("key") == run_key:
     st.warning(
         "Survival percentages multiply modeled game-level win probabilities "
         "and therefore assume independence across games. Future-week team "
-        "features are frozen at the planning week to prevent future-data leakage."
+        "features are frozen at the planning week to prevent future-data leakage. "
+        + result["precision_note"]
     )
 
 elif not execute:

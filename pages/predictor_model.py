@@ -10,7 +10,15 @@ import streamlit as st
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
-import sportsdataverse as sdv
+from cfb_data import load_pbp, load_schedule
+from score_outcomes import (
+    game_outcomes,
+    game_probabilities,
+    likely_final_scores,
+    precision_note,
+    score_distribution,
+    score_percentile,
+)
 import stat_processing
 
 
@@ -22,7 +30,6 @@ DEFAULT_SEASON = datetime.now(timezone.utc).year
 TRAIN_START_SEASON = 2024
 LOOKBACK_GAMES = 8
 VALIDATION_FRACTION = 0.20
-MONTE_CARLO_SIMS = 30000
 RANDOM_SEED = 42
 
 # Current SEC membership. Numeric ids are ESPN team ids.
@@ -532,44 +539,6 @@ def normalize_pbp_for_stats(raw_pbp, schedule: pd.DataFrame) -> pd.DataFrame:
 # =============================================================================
 
 
-def _load_cfb_schedule(seasons: list[int]) -> pd.DataFrame:
-    try:
-        raw = sdv.cfb.load_cfb_schedule(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = sdv.cfb.load_cfb_schedule(seasons=seasons)
-    return _as_pandas(raw)
-
-
-def _load_cfb_pbp(seasons: list[int]) -> pd.DataFrame:
-    """Load the current SportsDataverse CFB PBP surface.
-
-    Prefer load_cfb_pbp() because the dashboard may include the current season.
-    Older package builds can fall back to load_cfb_pbp_r().
-    """
-
-    loader = getattr(sdv.cfb, "load_cfb_pbp", None)
-    if loader is None:
-        loader = getattr(sdv.cfb, "load_cfb_pbp_r", None)
-
-    if loader is None:
-        raise AttributeError(
-            "sportsdataverse.cfb exposes neither load_cfb_pbp nor load_cfb_pbp_r"
-        )
-
-    try:
-        raw = loader(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = loader(seasons=seasons)
-
-    return _as_pandas(raw)
-
-
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_model_data(
     first_feature_season: int,
@@ -579,11 +548,8 @@ def load_model_data(
 
     seasons = list(range(first_feature_season - 1, target_season + 1))
 
-    raw_schedule = _load_cfb_schedule(seasons)
-    schedule = normalize_schedule(raw_schedule)
-
-    raw_pbp = _load_cfb_pbp(seasons)
-    pbp = normalize_pbp_for_stats(raw_pbp, schedule)
+    schedule = load_schedule(seasons, normalize_schedule)
+    pbp = load_pbp(seasons, lambda raw: normalize_pbp_for_stats(raw, schedule))
 
     return pbp, schedule
 
@@ -1180,67 +1146,6 @@ def add_current_predictions(
 
 
 # =============================================================================
-# Empirical-residual Monte Carlo
-# =============================================================================
-
-
-def simulate_game_from_residuals(
-    expected_home: float,
-    expected_away: float,
-    bundle: ModelBundle,
-    n: int = MONTE_CARLO_SIMS,
-    seed: int = RANDOM_SEED,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Simulate scores by resampling held-out prediction errors."""
-
-    rng = np.random.default_rng(seed)
-
-    if len(bundle.paired_residuals) >= 20:
-        sampled_indices = rng.integers(0, len(bundle.paired_residuals), size=n)
-        sampled = bundle.paired_residuals.iloc[sampled_indices]
-        home_error = sampled["home_residual"].to_numpy(dtype=float)
-        away_error = sampled["away_residual"].to_numpy(dtype=float)
-    else:
-        if len(bundle.all_residuals) == 0:
-            raise ValueError("No validation residuals are available for simulation.")
-        home_error = rng.choice(bundle.all_residuals, size=n, replace=True)
-        away_error = rng.choice(bundle.all_residuals, size=n, replace=True)
-
-    home_scores = np.rint(expected_home + home_error)
-    away_scores = np.rint(expected_away + away_error)
-
-    home_scores = np.clip(home_scores, 0, None).astype(int)
-    away_scores = np.clip(away_scores, 0, None).astype(int)
-
-    return home_scores, away_scores
-
-
-def score_distribution(scores: np.ndarray) -> pd.DataFrame:
-    values, counts = np.unique(scores, return_counts=True)
-    probabilities = counts / len(scores)
-    return pd.DataFrame({"Score": values, "Probability": probabilities})
-
-
-def likely_final_scores(home: np.ndarray, away: np.ndarray, top_n: int = 12) -> pd.DataFrame:
-    outcomes = pd.DataFrame({"Away": away, "Home": home})
-    result = (
-        outcomes.value_counts()
-        .rename("Count")
-        .reset_index()
-        .head(top_n)
-    )
-    result["Probability"] = result["Count"] / len(outcomes)
-    return result.drop(columns="Count")
-
-
-def game_probabilities(home: np.ndarray, away: np.ndarray) -> tuple[float, float, float]:
-    home_win = float(np.mean(home > away))
-    away_win = float(np.mean(away > home))
-    tie = float(np.mean(home == away))
-    return home_win, away_win, tie
-
-
-# =============================================================================
 # Streamlit dashboard
 # =============================================================================
 
@@ -1248,7 +1153,7 @@ def game_probabilities(home: np.ndarray, away: np.ndarray) -> tuple[float, float
 st.title("🏈 SEC Weekly Score Probability Model")
 st.caption(
     "Custom regression model trained on SportsDataverse CFB play-by-play features. "
-    "Monte Carlo uncertainty is sampled from prediction errors on chronologically held-out games."
+    "Score probabilities use every prediction error on chronologically held-out games."
 )
 
 with st.sidebar:
@@ -1397,7 +1302,7 @@ metric4.metric("Historical feature rows", f"{len(training_rows):,}")
 st.caption(
     f"Validation used {bundle.validation_rows:,} scoring rows from the newest held-out "
     f"historical games; the model was then refit on all {len(training_rows):,} rows. "
-    f"Monte Carlo samples only the held-out residuals, not training errors."
+    f"Score probabilities use only the held-out residuals, not training errors."
 )
 
 with st.expander("Feature importance"):
@@ -1437,12 +1342,10 @@ with st.spinner("Creating current-week matchup features and score predictions...
 
 summary_rows = []
 for game in predictions.itertuples(index=False):
-    home_sim, away_sim = simulate_game_from_residuals(
+    home_sim, away_sim = game_outcomes(
         expected_home=float(game.expected_home_score),
         expected_away=float(game.expected_away_score),
         bundle=bundle,
-        n=10_000,
-        seed=RANDOM_SEED + int(game.game_id) % 100_000,
     )
     home_win, away_win, tie = game_probabilities(home_sim, away_sim)
 
@@ -1483,12 +1386,10 @@ selected_game_id = st.selectbox(
 )
 selected = predictions[predictions["game_id"] == selected_game_id].iloc[0]
 
-home_scores, away_scores = simulate_game_from_residuals(
+home_scores, away_scores = game_outcomes(
     expected_home=float(selected["expected_home_score"]),
     expected_away=float(selected["expected_away_score"]),
     bundle=bundle,
-    n=MONTE_CARLO_SIMS,
-    seed=RANDOM_SEED + int(selected_game_id) % 100_000,
 )
 
 home_win, away_win, tie_prob = game_probabilities(home_scores, away_scores)
@@ -1508,7 +1409,7 @@ c3.metric(f'{selected["away_team"]} win', f"{100 * away_win:.1f}%")
 c4.metric(f'{selected["home_team"]} win', f"{100 * home_win:.1f}%")
 
 if tie_prob > 0:
-    st.caption(f"Regulation-score ties in simulation: {100 * tie_prob:.1f}%")
+    st.caption(f"Regulation-score ties: {100 * tie_prob:.1f}%")
 
 away_distribution = score_distribution(away_scores)
 home_distribution = score_distribution(home_scores)
@@ -1518,16 +1419,16 @@ with left:
     st.subheader(selected["away_team"])
     st.bar_chart(away_distribution, x="Score", y="Probability")
     st.write(
-        "80% simulated range:",
-        f"{np.percentile(away_scores, 10):.0f}–{np.percentile(away_scores, 90):.0f}",
+        "80% range:",
+        f"{score_percentile(away_scores, 10):.0f}–{score_percentile(away_scores, 90):.0f}",
     )
 
 with right:
     st.subheader(selected["home_team"])
     st.bar_chart(home_distribution, x="Score", y="Probability")
     st.write(
-        "80% simulated range:",
-        f"{np.percentile(home_scores, 10):.0f}–{np.percentile(home_scores, 90):.0f}",
+        "80% range:",
+        f"{score_percentile(home_scores, 10):.0f}–{score_percentile(home_scores, 90):.0f}",
     )
 
 st.subheader("Most likely exact team scores")
@@ -1542,6 +1443,7 @@ with right:
     st.dataframe(home_top, hide_index=True, use_container_width=True)
 
 st.subheader("Most likely exact final scores")
+st.caption("Finals with the same probability are listed by score.")
 final_scores = likely_final_scores(home_scores, away_scores)
 final_scores["Probability"] = (100 * final_scores["Probability"]).round(3)
 final_scores = final_scores.rename(
@@ -1566,5 +1468,6 @@ with st.expander("Features used for this matchup"):
 st.caption(
     "These are model probabilities, not sportsbook odds. The regression learns expected points "
     "from historical team/opponent features, and the displayed score probabilities come from "
-    "resampling out-of-sample historical prediction errors."
+    "out-of-sample historical prediction errors."
 )
+st.caption(precision_note(bundle.paired_residuals, bundle.all_residuals))

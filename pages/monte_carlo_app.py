@@ -2,7 +2,6 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import streamlit as st
-import torch
 
 from scipy.stats import norm
 
@@ -11,8 +10,14 @@ import sportsdataverse as sdv
 from sportsdataverse.cfb.cfb_ratings import cfb_ratings
 from sportsdataverse.cfb.cfb_game_predict import cfb_predict_games
 
-DEVICE = torch.device(
-    "cuda:0" if torch.cuda.is_available() else "cpu"
+try:
+    import torch
+except ImportError:  # NumPy fallback if PyTorch is not installed.
+    torch = None
+
+GPU_AVAILABLE = torch is not None and torch.cuda.is_available()
+DEVICE = None if torch is None else torch.device(
+    "cuda:0" if GPU_AVAILABLE else "cpu"
 )
 
 # ---------------------------------------------------------
@@ -53,18 +58,6 @@ def load_schedule(season: int):
     )
 
     return schedule
-
-
-@st.cache_resource(ttl=3600)
-def load_pbp(season: int):
-    """
-    Keep this as Polars because SportsDataverse's
-    efficiency_ratings() expects a Polars DataFrame.
-    """
-
-    return sdv.cfb.load_cfb_pbp(
-        seasons=[season - 2, season]
-    )
 
 
 # ---------------------------------------------------------
@@ -367,9 +360,19 @@ def simulate_game(
     total_sd,
     n=30000,
 ):
-    if torch.cuda.is_available():
+    if GPU_AVAILABLE:
         n=int(1e6)
     seed = 42
+
+    if torch is None:
+        rng = np.random.default_rng(seed)
+        margin = rng.random(n) * float(margin_sd) + float(row["exp_margin"])
+        total = rng.standard_normal(n) * float(total_sd) + float(row["exp_total"])
+        return (
+            np.clip(np.rint((total + margin) / 2), 0, None).astype(int),
+            np.clip(np.rint((total - margin) / 2), 0, None).astype(int),
+        )
+
     generator = torch.Generator(device=DEVICE)
     generator.manual_seed(seed)
 
@@ -438,8 +441,6 @@ st.caption(
 
 schedule = load_schedule(SEASON)
 
-pbp = load_pbp(SEASON)
-
 default_week = get_default_week(
     schedule,
     SEASON,
@@ -466,7 +467,7 @@ week = st.sidebar.selectbox(
     ),
 )
 
-if torch.cuda.is_available():
+if GPU_AVAILABLE:
     st.sidebar.success(
         f"GPU acceleration: {torch.cuda.get_device_name(0)}"
     )

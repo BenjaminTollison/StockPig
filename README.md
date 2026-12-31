@@ -13,12 +13,12 @@ The name is a combination of **Stockfish**, the chess engine, and **pigskin**.
 StockPig brings several SEC analysis tools into one app:
 
 - **Score prediction** for SEC matchups
-- **Win probability simulation**
+- **Win probabilities** from the model's errors on held-out games
 - **Weekly SEC rankings**
 - **Pick'em optimization**
 - **Season survival planning**
 - **Historical week replay** to see what the model would have recommended at an earlier point in the season
-- **Printable survival reports** with rankings, recommended picks, score predictions, and simulated score distributions
+- **Printable survival reports** with rankings, recommended picks, score predictions, and score distributions
 
 The project is designed so predictions for a selected week only use information that would have been available before that week.
 
@@ -50,7 +50,9 @@ uv run streamlit run app.py
 
 ## GPU Acceleration
 
-StockPig can use PyTorch acceleration for Monte Carlo simulations.
+PyTorch is optional. The survival planner, score predictor, pick'em and ranking tools
+don't use it. The Monte-Carlo Predictor page uses it when installed, and the
+fantasy-football models need it.
 
 For the AMD Radeon `gfx1201` / ROCm environment used during development:
 
@@ -64,8 +66,6 @@ For a standard PyTorch environment:
 uv sync --extra torch
 ```
 
-The prediction tools fall back to CPU where supported if GPU acceleration is unavailable.
-
 ## Main Tools
 
 ### SEC Survival Planner
@@ -78,12 +78,12 @@ It can:
 - Optimize for a shorter target survival week
 - Respect previously used teams and double-pick weeks
 - Replay earlier weeks using only information available at that point
-- Generate simulated score distributions for recommended matchups
+- Show score distributions for recommended matchups
 - Export a print-friendly report
 
 ### Score Predictor
 
-Estimates matchup scores and converts those predictions into simulated score distributions and win probabilities.
+Estimates matchup scores and converts those predictions into score distributions and win probabilities.
 
 ### SEC Weekly Rankings
 
@@ -104,8 +104,11 @@ StockPig/
 │   ├── score_predictor_gpu.py
 │   ├── pickem_optimizer_gpu.py
 │   └── sec_ranking.py
+├── cfb_data.py          # downloads and keeps the season data
 ├── predictor_core_gpu.py
+├── score_outcomes.py    # exact score and win probabilities
 ├── stat_processing.py
+├── tests/
 ├── assets/
 ├── fantasy_football/
 ├── pyproject.toml
@@ -120,9 +123,22 @@ data/feature_store/
 
 This allows later runs to reuse previously built features instead of recalculating the full historical dataset.
 
+## Tests
+
+```bash
+uv run python -m unittest discover tests
+```
+
 ## Data
 
-StockPig uses college football data provided through **SportsDataverse**.
+StockPig uses college football data provided through **SportsDataverse**. Only the
+columns it needs are downloaded, and each season is kept under
+`data/sportsdataverse/`. Finished seasons are not downloaded again; the current season
+is refreshed when the published file changes.
+
+If SportsDataverse corrects games you have already used, stop the app, delete
+`data/sportsdataverse/` and `data/feature_store/`, and start it again. Both are rebuilt
+on the next report; the second holds features calculated from the old numbers.
 
 Model outputs are analytical estimates, not sportsbook odds or guarantees of game outcomes.
 

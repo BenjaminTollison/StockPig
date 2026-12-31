@@ -9,6 +9,8 @@ import pandas as pd
 import streamlit as st
 
 import predictor_core as predictor
+import score_outcomes
+from cfb_data import load_schedule
 
 
 # =============================================================================
@@ -22,7 +24,6 @@ DOUBLE_PICK_WEEKS = {1, 6, 7}
 
 TRAIN_START_SEASON = predictor.TRAIN_START_SEASON
 DEFAULT_LOOKBACK_GAMES = predictor.LOOKBACK_GAMES
-PICKEM_MONTE_CARLO_SIMS = 10_000
 
 SEC_TEAMS = {
     333: ("Alabama", "ALA"),
@@ -55,8 +56,7 @@ TEAM_NAME_TO_ID = {
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_schedule_only(season: int) -> pd.DataFrame:
-    raw = predictor._load_cfb_schedule([int(season)])
-    return predictor.normalize_schedule(raw)
+    return load_schedule([int(season)], predictor.normalize_schedule)
 
 
 def required_picks_for_week(week: int) -> int:
@@ -156,25 +156,19 @@ def build_weekly_win_probabilities(
                 float(bundle.model.predict(away_X)[0]),
             )
 
-            home_scores, away_scores = predictor.simulate_game_from_residuals(
+            home_scores, away_scores = score_outcomes.game_outcomes(
                 expected_home=expected_home,
                 expected_away=expected_away,
                 bundle=bundle,
-                n=PICKEM_MONTE_CARLO_SIMS,
-                seed=(
-                    predictor.RANDOM_SEED
-                    + int(game.game_id) % 100_000
-                    + int(week) * 100_003
-                ),
             )
 
-            home_win, away_win, tie_prob = predictor.game_probabilities(
+            home_win, away_win, tie_prob = score_outcomes.game_probabilities(
                 home_scores,
                 away_scores,
             )
 
-            # College football games do not end in ties. Our integer-score
-            # simulation can produce equal scores, so split that artifact evenly.
+            # College football games do not end in ties. Our integer
+            # outcomes can have equal scores, so split that artifact evenly.
             home_probability = float(home_win + 0.5 * tie_prob)
             away_probability = float(away_win + 0.5 * tie_prob)
 
@@ -855,9 +849,13 @@ This is mathematically equivalent to maximizing the product above.
 
     st.warning(
         "The season-survival calculation treats outcomes in different games "
-        "as independent. The Monte Carlo model captures prediction-error "
+        "as independent. The model captures prediction-error "
         "uncertainty within each game, but it does not model cross-game "
-        "correlation such as shared weather or conference-wide shocks."
+        "correlation such as shared weather or conference-wide shocks. "
+        + score_outcomes.precision_note(
+            bundle.paired_residuals,
+            bundle.all_residuals,
+        )
     )
 
 elif not execute:

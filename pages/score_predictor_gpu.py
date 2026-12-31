@@ -12,42 +12,18 @@ import streamlit as st
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
-import sportsdataverse as sdv
-import stat_processing
-
-try:
-    import torch
-except ImportError:  # CPU-only fallback if PyTorch is not installed.
-    torch = None
-
-
-def _detect_torch_device():
-    if torch is None:
-        return None
-    try:
-        if torch.cuda.is_available():
-            return torch.device("cuda:0")
-    except Exception:
-        pass
-    return torch.device("cpu")
-
-
-TORCH_DEVICE = _detect_torch_device()
-GPU_ACCELERATION_AVAILABLE = bool(
-    torch is not None
-    and TORCH_DEVICE is not None
-    and TORCH_DEVICE.type == "cuda"
+from cfb_data import load_pbp, load_schedule
+from score_outcomes import (
+    game_outcomes,
+    game_probabilities,
+    game_probabilities_batch,
+    games_outcomes,
+    likely_final_scores,
+    precision_note,
+    score_distribution,
+    score_percentile,
 )
-
-
-def accelerator_name() -> str:
-    if GPU_ACCELERATION_AVAILABLE:
-        try:
-            return str(torch.cuda.get_device_name(0))
-        except Exception:
-            return "ROCm GPU"
-    return "CPU"
-
+import stat_processing
 
 
 # =============================================================================
@@ -60,10 +36,6 @@ LOOKBACK_GAMES = 8
 VALIDATION_FRACTION = 0.20
 RANDOM_SEED = 42
 
-if GPU_ACCELERATION_AVAILABLE:
-    MONTE_CARLO_SIMS = 2_000_000
-else:
-    MONTE_CARLO_SIMS = 30_000
 # Current SEC membership. Numeric ids are ESPN team ids.
 # These are used as a fallback when a schedule loader does not expose conference
 # names directly.
@@ -571,44 +543,6 @@ def normalize_pbp_for_stats(raw_pbp, schedule: pd.DataFrame) -> pd.DataFrame:
 # =============================================================================
 
 
-def _load_cfb_schedule(seasons: list[int]) -> pd.DataFrame:
-    try:
-        raw = sdv.cfb.load_cfb_schedule(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = sdv.cfb.load_cfb_schedule(seasons=seasons)
-    return _as_pandas(raw)
-
-
-def _load_cfb_pbp(seasons: list[int]) -> pd.DataFrame:
-    """Load the current SportsDataverse CFB PBP surface.
-
-    Prefer load_cfb_pbp() because the dashboard may include the current season.
-    Older package builds can fall back to load_cfb_pbp_r().
-    """
-
-    loader = getattr(sdv.cfb, "load_cfb_pbp", None)
-    if loader is None:
-        loader = getattr(sdv.cfb, "load_cfb_pbp_r", None)
-
-    if loader is None:
-        raise AttributeError(
-            "sportsdataverse.cfb exposes neither load_cfb_pbp nor load_cfb_pbp_r"
-        )
-
-    try:
-        raw = loader(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = loader(seasons=seasons)
-
-    return _as_pandas(raw)
-
-
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_model_data(
     first_feature_season: int,
@@ -618,11 +552,8 @@ def load_model_data(
 
     seasons = list(range(first_feature_season - 1, target_season + 1))
 
-    raw_schedule = _load_cfb_schedule(seasons)
-    schedule = normalize_schedule(raw_schedule)
-
-    raw_pbp = _load_cfb_pbp(seasons)
-    pbp = normalize_pbp_for_stats(raw_pbp, schedule)
+    schedule = load_schedule(seasons, normalize_schedule)
+    pbp = load_pbp(seasons, lambda raw: normalize_pbp_for_stats(raw, schedule))
 
     return pbp, schedule
 
@@ -1380,279 +1311,12 @@ def add_current_predictions(
 
 
 # =============================================================================
-# Empirical-residual Monte Carlo (PyTorch/ROCm accelerated when available)
-# =============================================================================
-
-
-def _torch_residuals(bundle: ModelBundle):
-    """Cache tiny validation-residual tensors on the active accelerator."""
-    if not GPU_ACCELERATION_AVAILABLE:
-        return None, None
-
-    device_key = str(TORCH_DEVICE)
-    cached_key = getattr(bundle, "_torch_residual_device", None)
-    paired = getattr(bundle, "_torch_paired_residuals", None)
-    all_residuals = getattr(bundle, "_torch_all_residuals", None)
-
-    if cached_key == device_key and paired is not None and all_residuals is not None:
-        return paired, all_residuals
-
-    if len(bundle.paired_residuals):
-        paired_np = bundle.paired_residuals[
-            ["home_residual", "away_residual"]
-        ].to_numpy(dtype=np.float32, copy=True)
-    else:
-        paired_np = np.empty((0, 2), dtype=np.float32)
-
-    all_np = np.asarray(bundle.all_residuals, dtype=np.float32)
-
-    paired = torch.as_tensor(paired_np, device=TORCH_DEVICE)
-    all_residuals = torch.as_tensor(all_np, device=TORCH_DEVICE)
-
-    bundle._torch_residual_device = device_key
-    bundle._torch_paired_residuals = paired
-    bundle._torch_all_residuals = all_residuals
-    return paired, all_residuals
-
-
-def simulate_game_from_residuals(
-    expected_home: float,
-    expected_away: float,
-    bundle: ModelBundle,
-    n: int = MONTE_CARLO_SIMS,
-    seed: int = RANDOM_SEED,
-):
-    """Simulate one game; returns GPU tensors on ROCm and NumPy arrays on CPU."""
-    if n <= 0:
-        raise ValueError("n must be positive")
-
-    if GPU_ACCELERATION_AVAILABLE:
-        paired, all_residuals = _torch_residuals(bundle)
-        generator = torch.Generator(device=TORCH_DEVICE)
-        generator.manual_seed(int(seed))
-
-        if paired.shape[0] >= 20:
-            sampled_indices = torch.randint(
-                0, paired.shape[0], (int(n),),
-                generator=generator, device=TORCH_DEVICE,
-            )
-            sampled = paired[sampled_indices]
-            home_error = sampled[:, 0]
-            away_error = sampled[:, 1]
-        else:
-            if all_residuals.numel() == 0:
-                raise ValueError("No validation residuals are available for simulation.")
-            home_idx = torch.randint(
-                0, all_residuals.numel(), (int(n),),
-                generator=generator, device=TORCH_DEVICE,
-            )
-            away_idx = torch.randint(
-                0, all_residuals.numel(), (int(n),),
-                generator=generator, device=TORCH_DEVICE,
-            )
-            home_error = all_residuals[home_idx]
-            away_error = all_residuals[away_idx]
-
-        home_scores = torch.round(float(expected_home) + home_error).clamp_min_(0).to(torch.int32)
-        away_scores = torch.round(float(expected_away) + away_error).clamp_min_(0).to(torch.int32)
-        return home_scores, away_scores
-
-    # CPU fallback preserves the original NumPy implementation.
-    rng = np.random.default_rng(seed)
-    if len(bundle.paired_residuals) >= 20:
-        sampled_indices = rng.integers(0, len(bundle.paired_residuals), size=n)
-        sampled = bundle.paired_residuals.iloc[sampled_indices]
-        home_error = sampled["home_residual"].to_numpy(dtype=float)
-        away_error = sampled["away_residual"].to_numpy(dtype=float)
-    else:
-        if len(bundle.all_residuals) == 0:
-            raise ValueError("No validation residuals are available for simulation.")
-        home_error = rng.choice(bundle.all_residuals, size=n, replace=True)
-        away_error = rng.choice(bundle.all_residuals, size=n, replace=True)
-
-    home_scores = np.clip(np.rint(expected_home + home_error), 0, None).astype(int)
-    away_scores = np.clip(np.rint(expected_away + away_error), 0, None).astype(int)
-    return home_scores, away_scores
-
-
-def simulate_games_from_residuals(
-    expected_home,
-    expected_away,
-    bundle: ModelBundle,
-    n: int = MONTE_CARLO_SIMS,
-    seed: int = RANDOM_SEED,
-):
-    """Batch-simulate many games at once. Shape is (games, simulations)."""
-    home_expected_np = np.asarray(expected_home, dtype=np.float32).reshape(-1)
-    away_expected_np = np.asarray(expected_away, dtype=np.float32).reshape(-1)
-    if home_expected_np.shape != away_expected_np.shape:
-        raise ValueError("expected_home and expected_away must have matching shapes")
-    if n <= 0:
-        raise ValueError("n must be positive")
-
-    game_count = int(home_expected_np.size)
-    if game_count == 0:
-        if GPU_ACCELERATION_AVAILABLE:
-            empty = torch.empty((0, int(n)), dtype=torch.int32, device=TORCH_DEVICE)
-            return empty, empty.clone()
-        empty = np.empty((0, int(n)), dtype=int)
-        return empty, empty.copy()
-
-    if GPU_ACCELERATION_AVAILABLE:
-        paired, all_residuals = _torch_residuals(bundle)
-        generator = torch.Generator(device=TORCH_DEVICE)
-        generator.manual_seed(int(seed))
-        shape = (game_count, int(n))
-
-        if paired.shape[0] >= 20:
-            sampled_indices = torch.randint(
-                0, paired.shape[0], shape,
-                generator=generator, device=TORCH_DEVICE,
-            )
-            sampled = paired[sampled_indices]
-            home_error = sampled[..., 0]
-            away_error = sampled[..., 1]
-        else:
-            if all_residuals.numel() == 0:
-                raise ValueError("No validation residuals are available for simulation.")
-            home_idx = torch.randint(
-                0, all_residuals.numel(), shape,
-                generator=generator, device=TORCH_DEVICE,
-            )
-            away_idx = torch.randint(
-                0, all_residuals.numel(), shape,
-                generator=generator, device=TORCH_DEVICE,
-            )
-            home_error = all_residuals[home_idx]
-            away_error = all_residuals[away_idx]
-
-        home_expected_t = torch.as_tensor(home_expected_np, device=TORCH_DEVICE).unsqueeze(1)
-        away_expected_t = torch.as_tensor(away_expected_np, device=TORCH_DEVICE).unsqueeze(1)
-        home_scores = torch.round(home_expected_t + home_error).clamp_min_(0).to(torch.int32)
-        away_scores = torch.round(away_expected_t + away_error).clamp_min_(0).to(torch.int32)
-        return home_scores, away_scores
-
-    rng = np.random.default_rng(seed)
-    shape = (game_count, int(n))
-    if len(bundle.paired_residuals) >= 20:
-        paired_np = bundle.paired_residuals[["home_residual", "away_residual"]].to_numpy(dtype=float)
-        idx = rng.integers(0, len(paired_np), size=shape)
-        sampled = paired_np[idx]
-        home_error = sampled[..., 0]
-        away_error = sampled[..., 1]
-    else:
-        if len(bundle.all_residuals) == 0:
-            raise ValueError("No validation residuals are available for simulation.")
-        home_error = rng.choice(bundle.all_residuals, size=shape, replace=True)
-        away_error = rng.choice(bundle.all_residuals, size=shape, replace=True)
-
-    home_scores = np.clip(np.rint(home_expected_np[:, None] + home_error), 0, None).astype(int)
-    away_scores = np.clip(np.rint(away_expected_np[:, None] + away_error), 0, None).astype(int)
-    return home_scores, away_scores
-
-
-def _is_torch_tensor(value) -> bool:
-    return torch is not None and isinstance(value, torch.Tensor)
-
-
-def game_probabilities(home, away) -> tuple[float, float, float]:
-    if _is_torch_tensor(home):
-        home_win = (home > away).float().mean().item()
-        away_win = (away > home).float().mean().item()
-        tie = (home == away).float().mean().item()
-        return float(home_win), float(away_win), float(tie)
-
-    home = np.asarray(home)
-    away = np.asarray(away)
-    return (
-        float(np.mean(home > away)),
-        float(np.mean(away > home)),
-        float(np.mean(home == away)),
-    )
-
-
-def game_probabilities_batch(home, away):
-    """Return one home/away/tie probability per row of batched simulations."""
-    if _is_torch_tensor(home):
-        dims = 1 if home.ndim > 1 else 0
-        home_win = (home > away).float().mean(dim=dims)
-        away_win = (away > home).float().mean(dim=dims)
-        tie = (home == away).float().mean(dim=dims)
-        return (
-            home_win.detach().cpu().numpy(),
-            away_win.detach().cpu().numpy(),
-            tie.detach().cpu().numpy(),
-        )
-
-    home = np.asarray(home)
-    away = np.asarray(away)
-    axis = 1 if home.ndim > 1 else 0
-    return (
-        np.mean(home > away, axis=axis),
-        np.mean(away > home, axis=axis),
-        np.mean(home == away, axis=axis),
-    )
-
-
-def score_distribution(scores) -> pd.DataFrame:
-    if _is_torch_tensor(scores):
-        flat = scores.reshape(-1).to(torch.int64)
-        counts = torch.bincount(flat)
-        present = counts > 0
-        values = torch.arange(counts.numel(), device=scores.device)[present]
-        probabilities = counts[present].float() / flat.numel()
-        return pd.DataFrame(
-            {
-                "Score": values.detach().cpu().numpy(),
-                "Probability": probabilities.detach().cpu().numpy(),
-            }
-        )
-
-    values, counts = np.unique(np.asarray(scores), return_counts=True)
-    probabilities = counts / len(scores)
-    return pd.DataFrame({"Score": values, "Probability": probabilities})
-
-
-def likely_final_scores(home, away, top_n: int = 12) -> pd.DataFrame:
-    if _is_torch_tensor(home):
-        home_flat = home.reshape(-1).to(torch.int64)
-        away_flat = away.reshape(-1).to(torch.int64)
-        max_score = int(torch.maximum(home_flat.max(), away_flat.max()).item()) + 1
-        encoded = away_flat * max_score + home_flat
-        values, counts = torch.unique(encoded, return_counts=True)
-        probabilities = counts.float() / encoded.numel()
-        k = min(int(top_n), int(probabilities.numel()))
-        top_probability, top_indices = torch.topk(probabilities, k=k)
-        selected = values[top_indices]
-        return pd.DataFrame(
-            {
-                "Away": (selected // max_score).detach().cpu().numpy(),
-                "Home": (selected % max_score).detach().cpu().numpy(),
-                "Probability": top_probability.detach().cpu().numpy(),
-            }
-        )
-
-    outcomes = pd.DataFrame({"Away": np.asarray(away), "Home": np.asarray(home)})
-    result = outcomes.value_counts().rename("Count").reset_index().head(top_n)
-    result["Probability"] = result["Count"] / len(outcomes)
-    return result.drop(columns="Count")
-
-
-def score_percentile(scores, percentile: float) -> float:
-    """Tensor-aware percentile helper used by Streamlit views."""
-    if _is_torch_tensor(scores):
-        q = float(percentile) / 100.0
-        return float(torch.quantile(scores.float(), q).item())
-    return float(np.percentile(np.asarray(scores), percentile))
-
-
-# =============================================================================
 # Streamlit dashboard
 # =============================================================================
 
 
 @dataclass
-class ResidualSimulationBundle:
+class ResidualBundle:
     """Only the held-out residuals needed after the Random Forest is released."""
 
     paired_residuals: pd.DataFrame
@@ -1660,14 +1324,8 @@ class ResidualSimulationBundle:
 
 
 def release_runtime_memory() -> None:
-    """Return unused Python/ROCm memory after an expensive one-shot operation."""
+    """Return unused Python memory after an expensive one-shot operation."""
     gc.collect()
-    if torch is not None:
-        try:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:
-            pass
 
 
 # Remove objects left behind by older versions of this page that cached complete
@@ -1683,7 +1341,7 @@ st.caption(
     "Custom regression model trained on SportsDataverse CFB play-by-play features. "
     "The Random Forest exists only while a requested configuration is being "
     "calculated; completed page results retain only predictions, validation "
-    "statistics, and residuals needed for Monte Carlo simulation."
+    "statistics, and the held-out errors behind the score probabilities."
 )
 
 active_config = st.session_state.get("_active_model_config", {})
@@ -1733,11 +1391,6 @@ with st.sidebar:
             type="primary",
             use_container_width=True,
         )
-
-    if GPU_ACCELERATION_AVAILABLE:
-        st.success(f"GPU acceleration: {accelerator_name()}")
-    else:
-        st.warning("GPU unavailable — using CPU")
 
     rebuild_historical = st.button(
         "Rebuild historical data",
@@ -1907,12 +1560,10 @@ if should_calculate:
             lookback_games=lookback_games,
         )
 
-    summary_home_sim, summary_away_sim = simulate_games_from_residuals(
+    summary_home_sim, summary_away_sim = games_outcomes(
         predictions["expected_home_score"].to_numpy(dtype=float),
         predictions["expected_away_score"].to_numpy(dtype=float),
         bundle=bundle,
-        n=10_000,
-        seed=RANDOM_SEED + season * 100_003 + week,
     )
     summary_home_win, summary_away_win, summary_tie = (
         game_probabilities_batch(
@@ -1961,13 +1612,13 @@ if should_calculate:
         "paired_residuals": bundle.paired_residuals.copy(),
         "all_residuals": np.asarray(
             bundle.all_residuals,
-            dtype=np.float32,
+            dtype=float,
         ).copy(),
     }
     st.session_state["_score_predictor_result"] = result
 
     # Explicitly release the two Random Forests' surviving production object,
-    # historical training frame, raw PBP/schedule, and temporary GPU tensors.
+    # historical training frame, and raw PBP/schedule.
     del bundle
     del training_rows
     del pbp
@@ -2032,7 +1683,7 @@ metric4.metric(
 st.caption(
     f"Validation used {result['validation_rows']:,} scoring rows from the "
     "newest held-out historical games; the model was then refit on all "
-    f"{result['training_rows_count']:,} rows. Monte Carlo samples only the "
+    f"{result['training_rows_count']:,} rows. Score probabilities use only the "
     "held-out residuals. The Random Forest itself is no longer resident."
 )
 
@@ -2076,20 +1727,16 @@ selected_game_id = st.selectbox(
 )
 selected = predictions[predictions["game_id"] == selected_game_id].iloc[0]
 
-# Recreate only the tiny residual bundle needed by the Monte Carlo functions.
-# It is deliberately temporary so _torch_residuals() cannot leave GPU tensors
-# attached to a long-lived object in session_state.
-simulation_bundle = ResidualSimulationBundle(
+# Only the held-out residuals are kept once the forest is released.
+residual_bundle = ResidualBundle(
     paired_residuals=result["paired_residuals"],
     all_residuals=result["all_residuals"],
 )
 
-home_scores, away_scores = simulate_game_from_residuals(
+home_scores, away_scores = game_outcomes(
     expected_home=float(selected["expected_home_score"]),
     expected_away=float(selected["expected_away_score"]),
-    bundle=simulation_bundle,
-    n=MONTE_CARLO_SIMS,
-    seed=RANDOM_SEED + int(selected_game_id) % 100_000,
+    bundle=residual_bundle,
 )
 
 home_win, away_win, tie_prob = game_probabilities(
@@ -2127,13 +1774,6 @@ final_scores = final_scores.rename(
     }
 )
 
-# The large score tensors/arrays are no longer needed once the derived display
-# tables and percentiles have been calculated.
-del home_scores
-del away_scores
-del simulation_bundle
-release_runtime_memory()
-
 st.header(f'{selected["away_team"]} @ {selected["home_team"]}')
 
 c1, c2, c3, c4 = st.columns(4)
@@ -2156,7 +1796,7 @@ c4.metric(
 
 if tie_prob > 0:
     st.caption(
-        f"Regulation-score ties in simulation: {100 * tie_prob:.1f}%"
+        f"Regulation-score ties: {100 * tie_prob:.1f}%"
     )
 
 left, right = st.columns(2)
@@ -2168,7 +1808,7 @@ with left:
         y="Probability",
     )
     st.write(
-        "80% simulated range:",
+        "80% range:",
         f"{away_p10:.0f}–{away_p90:.0f}",
     )
 
@@ -2180,7 +1820,7 @@ with right:
         y="Probability",
     )
     st.write(
-        "80% simulated range:",
+        "80% range:",
         f"{home_p10:.0f}–{home_p90:.0f}",
     )
 
@@ -2200,6 +1840,7 @@ with right:
     )
 
 st.subheader("Most likely exact final scores")
+st.caption("Finals with the same probability are listed by score.")
 st.dataframe(
     final_scores,
     hide_index=True,
@@ -2229,6 +1870,7 @@ with st.expander("Features used for this matchup"):
 st.caption(
     "These are model probabilities, not sportsbook odds. The regression learns "
     "expected points from historical team/opponent features, and the displayed "
-    "score probabilities come from resampling out-of-sample historical "
+    "score probabilities come from out-of-sample historical "
     "prediction errors."
 )
+st.caption(precision_note(result["paired_residuals"], result["all_residuals"]))

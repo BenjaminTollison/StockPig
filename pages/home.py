@@ -222,24 +222,26 @@ st.latex(
     r"\text{Residual} = \text{Actual Points} - \text{Predicted Points}"
 )
 
-st.markdown("Each Monte Carlo simulation samples a historical validation residual:")
+st.markdown("Adding one held-out game's errors to the prediction gives one possible final score:")
 
 st.latex(
-    r"\text{Simulated Score} = \text{Predicted Score} + \text{Sampled Residual}"
+    r"\text{Possible Score} = \text{Predicted Score} + \text{Held-out Residual}"
 )
 
 st.markdown("""
-Repeating this thousands of times creates a score distribution for both teams.
+Doing this once for every held-out game creates a score distribution for both
+teams. Each held-out game counts equally, so with about 70 of them a probability
+moves in steps of about 1.4 points and is only as reliable as that small sample.
 """)
 
 st.latex(
     r"P(\text{Home Win}) = "
-    r"\frac{\#(\text{Home Score}>\text{Away Score})}{\text{Simulations}}"
+    r"\frac{\#(\text{Home Score}>\text{Away Score})}{\text{Held-out Games}}"
 )
 
 st.latex(
     r"P(\text{Score}=s) = "
-    r"\frac{\#(\text{Simulations with score }s)}{\text{Simulations}}"
+    r"\frac{\#(\text{Outcomes with score }s)}{\text{Held-out Games}}"
 )
 
 st.header("8. SEC Ranking Math")

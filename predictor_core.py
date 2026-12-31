@@ -2,7 +2,7 @@
 
 Generated from predictor_model.py so other Streamlit pages can reuse the same
 SportsDataverse normalization, leakage-safe feature engineering, Random Forest
-training, validation residuals, and Monte Carlo simulation without executing
+training, validation residuals, and exact score outcomes without executing
 the predictor page UI.
 """
 
@@ -18,7 +18,7 @@ import streamlit as st
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
-import sportsdataverse as sdv
+from cfb_data import load_pbp, load_schedule
 import stat_processing
 
 
@@ -30,7 +30,6 @@ DEFAULT_SEASON = datetime.now(timezone.utc).year
 TRAIN_START_SEASON = 2024
 LOOKBACK_GAMES = 8
 VALIDATION_FRACTION = 0.20
-MONTE_CARLO_SIMS = 30000
 RANDOM_SEED = 42
 
 # Current SEC membership. Numeric ids are ESPN team ids.
@@ -535,44 +534,6 @@ def normalize_pbp_for_stats(raw_pbp, schedule: pd.DataFrame) -> pd.DataFrame:
 # =============================================================================
 
 
-def _load_cfb_schedule(seasons: list[int]) -> pd.DataFrame:
-    try:
-        raw = sdv.cfb.load_cfb_schedule(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = sdv.cfb.load_cfb_schedule(seasons=seasons)
-    return _as_pandas(raw)
-
-
-def _load_cfb_pbp(seasons: list[int]) -> pd.DataFrame:
-    """Load the current SportsDataverse CFB PBP surface.
-
-    Prefer load_cfb_pbp() because the dashboard may include the current season.
-    Older package builds can fall back to load_cfb_pbp_r().
-    """
-
-    loader = getattr(sdv.cfb, "load_cfb_pbp", None)
-    if loader is None:
-        loader = getattr(sdv.cfb, "load_cfb_pbp_r", None)
-
-    if loader is None:
-        raise AttributeError(
-            "sportsdataverse.cfb exposes neither load_cfb_pbp nor load_cfb_pbp_r"
-        )
-
-    try:
-        raw = loader(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = loader(seasons=seasons)
-
-    return _as_pandas(raw)
-
-
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_model_data(
     first_feature_season: int,
@@ -582,11 +543,8 @@ def load_model_data(
 
     seasons = list(range(first_feature_season - 1, target_season + 1))
 
-    raw_schedule = _load_cfb_schedule(seasons)
-    schedule = normalize_schedule(raw_schedule)
-
-    raw_pbp = _load_cfb_pbp(seasons)
-    pbp = normalize_pbp_for_stats(raw_pbp, schedule)
+    schedule = load_schedule(seasons, normalize_schedule)
+    pbp = load_pbp(seasons, lambda raw: normalize_pbp_for_stats(raw, schedule))
 
     return pbp, schedule
 
@@ -1180,66 +1138,3 @@ def add_current_predictions(
         )
 
     return pd.DataFrame(output_rows)
-
-
-# =============================================================================
-# Empirical-residual Monte Carlo
-# =============================================================================
-
-
-def simulate_game_from_residuals(
-    expected_home: float,
-    expected_away: float,
-    bundle: ModelBundle,
-    n: int = MONTE_CARLO_SIMS,
-    seed: int = RANDOM_SEED,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Simulate scores by resampling held-out prediction errors."""
-
-    rng = np.random.default_rng(seed)
-
-    if len(bundle.paired_residuals) >= 20:
-        sampled_indices = rng.integers(0, len(bundle.paired_residuals), size=n)
-        sampled = bundle.paired_residuals.iloc[sampled_indices]
-        home_error = sampled["home_residual"].to_numpy(dtype=float)
-        away_error = sampled["away_residual"].to_numpy(dtype=float)
-    else:
-        if len(bundle.all_residuals) == 0:
-            raise ValueError("No validation residuals are available for simulation.")
-        home_error = rng.choice(bundle.all_residuals, size=n, replace=True)
-        away_error = rng.choice(bundle.all_residuals, size=n, replace=True)
-
-    home_scores = np.rint(expected_home + home_error)
-    away_scores = np.rint(expected_away + away_error)
-
-    home_scores = np.clip(home_scores, 0, None).astype(int)
-    away_scores = np.clip(away_scores, 0, None).astype(int)
-
-    return home_scores, away_scores
-
-
-def score_distribution(scores: np.ndarray) -> pd.DataFrame:
-    values, counts = np.unique(scores, return_counts=True)
-    probabilities = counts / len(scores)
-    return pd.DataFrame({"Score": values, "Probability": probabilities})
-
-
-def likely_final_scores(home: np.ndarray, away: np.ndarray, top_n: int = 12) -> pd.DataFrame:
-    outcomes = pd.DataFrame({"Away": away, "Home": home})
-    result = (
-        outcomes.value_counts()
-        .rename("Count")
-        .reset_index()
-        .head(top_n)
-    )
-    result["Probability"] = result["Count"] / len(outcomes)
-    return result.drop(columns="Count")
-
-
-def game_probabilities(home: np.ndarray, away: np.ndarray) -> tuple[float, float, float]:
-    home_win = float(np.mean(home > away))
-    away_win = float(np.mean(away > home))
-    tie = float(np.mean(home == away))
-    return home_win, away_win, tie
-
-

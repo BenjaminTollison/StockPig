@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-import sportsdataverse as sdv
+from cfb_data import load_pbp, load_schedule
 import stat_processing
 
 
@@ -519,39 +519,6 @@ def normalize_pbp_for_stats(
 # Loading
 # =============================================================================
 
-def _load_cfb_schedule(seasons: list[int]) -> pd.DataFrame:
-    try:
-        raw = sdv.cfb.load_cfb_schedule(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = sdv.cfb.load_cfb_schedule(seasons=seasons)
-    return _as_pandas(raw)
-
-
-def _load_cfb_pbp(seasons: list[int]) -> pd.DataFrame:
-    loader = getattr(sdv.cfb, "load_cfb_pbp", None)
-
-    if loader is None:
-        loader = getattr(sdv.cfb, "load_cfb_pbp_r", None)
-
-    if loader is None:
-        raise AttributeError(
-            "sportsdataverse.cfb exposes neither load_cfb_pbp nor load_cfb_pbp_r"
-        )
-
-    try:
-        raw = loader(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = loader(seasons=seasons)
-
-    return _as_pandas(raw)
-
-
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_rankings_data(
     season: int,
@@ -559,14 +526,8 @@ def load_rankings_data(
     # Previous season is included so Week 1 / early season rankings have history.
     seasons = [season - 1, season]
 
-    schedule = normalize_schedule(
-        _load_cfb_schedule(seasons)
-    )
-
-    pbp = normalize_pbp_for_stats(
-        _load_cfb_pbp(seasons),
-        schedule,
-    )
+    schedule = load_schedule(seasons, normalize_schedule)
+    pbp = load_pbp(seasons, lambda raw: normalize_pbp_for_stats(raw, schedule))
 
     return pbp, schedule
 
