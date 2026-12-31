@@ -119,12 +119,18 @@ class PhonePageTests(unittest.TestCase):
         first, figures, *after = self.results["graphs"]
         self.assertEqual(first, "Team N1 at Team N0.")
         self.assertEqual([name.split(",")[0] for name in figures], [
-            "Chance of each score for Team N1", "Chance of each score for Team N0", "Chance of each winning margin", "Chance of each total"])
+            "Chance of each score", "Chance of each winning margin"])
+        self.assertIn("Team N1 above the axis and Team N0 below it", figures[0])
         self.assertEqual(after, ["Team N3 at Team N2."] * 3 + ["Team N1 at Team N0."])
 
     def test_the_graphs_agree_with_the_win_chance(self):
-        away, home, margin, total = self.results["heights"]
-        self.assertEqual([away[1], away[2], home[0], home[1], total[0], total[2]], [0] * 6)
+        points, margin = self.results["heights"]
+        # Both teams' bars add up to the same height, so they share one scale.
+        self.assertEqual(points[1], 0)
+        self.assertGreater(points[0], 0)
+        self.assertAlmostEqual(points[0], points[2])
+        for said, team in zip(self.results["taps"], ("N1", "N0")):
+            self.assertRegex(said or "", rf"{team} scores \d+ to \d+: [\d.]+%")
         shown = (margin[2] + margin[1] / 2) / sum(margin)
         self.assertIn(f"add up to its {100 * shown:.0f}% win chance", self.results["game"])
         self.assertIn("These chances rest on 30 past games", self.results["game"])

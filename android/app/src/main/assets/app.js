@@ -260,22 +260,23 @@ function banded(chances, bandOf, endsOf) {
   for (let k = Math.min(...keys); k <= Math.max(...keys); k++) out.push({ k, ends: endsOf(k), chance: sums.get(k) || 0 });
   return out;
 }
-const pointBands = (chances, wide) => banded(chances, v => Math.floor(v / wide), k => [k * wide, k * wide + wide - 1]);
+/** Points in threes: 0 to 2, 3 to 5 and so on. */
+const pointBands = chances => banded(chances, v => Math.floor(v / 3), k => [3 * k, 3 * k + 2]);
 /** Winning margins in threes on either side of a tie, so no band mixes the two winners. */
 const marginBands = chances => banded(chances, v => Math.sign(v) * Math.ceil(Math.abs(v) / 3), k => k > 0 ? [3 * k - 2, 3 * k] : k < 0 ? [3 * k, 3 * k + 2] : [0, 0]);
 
 /**
  * One distribution: a bar for each band, the predicted value as a line and the middle 80% shaded.
- * `at` turns a value into a place, counted in bands. `scale` lets two figures share their axes.
+ * `at` turns a value into a place, counted in bands.
  */
-function distribution({ bands, at, range, predicted, fill, axis, tick, ticks, name, says, sides, scale }) {
-  const first = scale?.first ?? bands[0].k, last = scale?.last ?? bands.at(-1).k, top = scale?.top ?? Math.max(...bands.map(b => b.chance));
+function distribution({ bands, at, range, predicted, fill, axis, tick, ticks, name, says, sides }) {
+  const first = bands[0].k, last = bands.at(-1).k, top = Math.max(...bands.map(b => b.chance));
   const W = 360, H = 200, left = 34, right = W - 6, high = 34, base = 156, step = (right - left) / (last - first + 1);
   const x = place => left + (place - first) * step, y = chance => base - (base - high) * chance / top;
   const svg = h("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": name });
   const from = x(at(range[0] - .5)), to = x(at(range[1] + .5));
   svg.append(h("rect.middle", { x: from, y: high, width: to - from, height: base - high }));
-  const line = [.01, .02, .05, .1, .2, .5].find(gap => top / gap <= 4) || 1;
+  const line = gridStep(top);
   for (let c = 0; c <= top; c += line) svg.append(c ? h("line.grid", { x1: left, x2: right, y1: y(c), y2: y(c) }) : "",
     h("text", { x: left - 5, y: y(c) + 4, "text-anchor": "end" }, `${Math.round(100 * c)}%`));
   const read = h("p.small", { "aria-live": "polite" }, "Tap a bar to read its chance.");
@@ -295,27 +296,60 @@ function distribution({ bands, at, range, predicted, fill, axis, tick, ticks, na
   if (sides) svg.append(h("text", { x: left, y: 10 }, sides[0]), h("text", { x: right, y: 10, "text-anchor": "end" }, sides[1]));
   return { svg, read };
 }
+/**
+ * Both teams' points back to back: the first team's bars stand on the axis and the second's hang from
+ * it, on the same scales. The points are written between the two, clear of the bars.
+ */
+function mirrored(teams, says, name) {
+  const all = teams.flatMap(t => t.bands), first = Math.min(...all.map(b => b.k)), last = Math.max(...all.map(b => b.k)), top = Math.max(...all.map(b => b.chance));
+  const W = 360, H = 330, left = 34, right = W - 6, tall = 112, step = (right - left) / (last - first + 1), line = gridStep(top);
+  const x = place => left + (place - first) * step, at = v => x((v + .5) / 3);
+  const svg = h("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": name });
+  const read = h("p.small", { "aria-live": "polite" }, "Tap a bar to read its chance.");
+  teams.forEach((team, i) => {
+    // Everything is measured away from the axis: up for the first team, down for the second.
+    const way = i ? 1 : -1, base = i ? 176 : 154, y = far => base + way * far, high = chance => tall * chance / top;
+    const block = (far, more) => ({ y: Math.min(base, y(far)), height: far, ...more });
+    const from = at(team.range[0] - .5), to = at(team.range[1] + .5);
+    svg.append(h("rect.middle", block(tall, { x: from, width: to - from })));
+    for (let c = 0; c <= top; c += line) svg.append(c ? h("line.grid", { x1: left, x2: right, y1: y(high(c)), y2: y(high(c)) }) : "",
+      h("text", { x: left - 5, y: y(high(c)) + 4, "text-anchor": "end" }, `${Math.round(100 * c)}%`));
+    for (const band of team.bands) if (band.chance) svg.append(h("rect." + team.fill, block(high(band.chance), { x: x(band.k) + 1, width: Math.max(step - 2, 1) })));
+    // Every band can be read on both sides, also where only one team has a bar.
+    for (let k = first; k <= last; k++) {
+      const chance = team.bands.find(b => b.k === k)?.chance;
+      const say = () => { read.textContent = `${says(team, [3 * k, 3 * k + 2])}: ${chance ? percent(chance, 1) : "no past error gives this"}.`; };
+      svg.append(h("rect", block(tall, { x: x(k), width: step, fill: "transparent", onclick: say, onpointerenter: say })));
+    }
+    svg.append(h("line.axis", { x1: left, x2: right, y1: base, y2: base }));
+    const mark = at(team.expected), end = mark > W - 90 ? "end" : mark < left + 60 ? "start" : "middle";
+    svg.append(h("line.mark", { x1: mark, x2: mark, y1: base, y2: y(tall + 6) }), h("text", { x: mark, y: y(tall + 11) + (i ? 9 : 0), "text-anchor": end }, `predicted ${fixed(team.expected, 1)}`),
+      h("text.side", { x: left, y: y(tall + 28) + (i ? 9 : 0) }, team.name));
+  });
+  for (const value of tens(3 * first, 3 * last + 2, 10)) svg.append(h("line.axis", { x1: at(value), x2: at(value), y1: 154, y2: 158 }), h("line.axis", { x1: at(value), x2: at(value), y1: 172, y2: 176 }),
+    h("text", { x: at(value), y: 169, "text-anchor": "middle" }, String(value)));
+  svg.append(h("text", { x: right, y: H - 5, "text-anchor": "end" }, "points scored"));
+  return { svg, read };
+}
+const gridStep = top => [.01, .02, .05, .1, .2, .5].find(gap => top / gap <= 4) || 1;
 const tens = (from, to, gap) => { const out = []; for (let v = Math.ceil(from / gap) * gap; v <= to; v += gap) out.push(v); return out; };
 const figure = ({ svg, read }, caption) => h("figure.plot", null, svg, h("figcaption", null, h("b", null, `Figure ${++figure.count}. `), caption), read);
 
 /** "PHI by 7": a margin counts from the home team's side. */
 const byText = (d, game, margin, digits = 0) => +margin.toFixed(digits) === 0 ? "even" : `${nameOf(d, margin > 0 ? game.home : game.away)} by ${Math.abs(margin).toFixed(digits)}`;
 
-/** One game's distributions: each team's points, the winning margin and the total. */
+/** One game's distributions: both teams' points and the winning margin. */
 function graphs(d, game) {
   const result = outcome(d, game), [home, away] = game.expected, sides = [["away", game.away, 2], ["home", game.home, 1]];
-  const points = sides.map(([, , place]) => pointBands(result.scores.filter(row => row[place]).map(row => [row[0], row[place]]), 3)), all = points.flat();
-  const scale = { first: Math.min(...all.map(b => b.k)), last: Math.max(...all.map(b => b.k)), top: Math.max(...all.map(b => b.chance)) };
-  const span = ([low, high]) => low === high ? `${low}` : `${low} to ${high}`;
-  const teams = sides.map(([key, id], i) => figure(distribution({
-    bands: points[i], scale, at: v => (v + .5) / 3, range: [result[key].p10, result[key].p90], fill: () => key + "-fill",
-    predicted: { value: result[key].expected, text: `predicted ${fixed(result[key].expected, 1)}` }, axis: `points scored by ${nameOf(d, id)}`,
-    ticks: tens(0, scale.last * 3 + 2, 10), tick: String, says: ends => `${nameOf(d, id)} scores ${span(ends)}`,
-    name: `Chance of each score for ${fullName(d, id)}`,
-  }), `${fullName(d, id)}: the chance of each final score, in bands of three points. Shaded: the middle 80%, ${result[key].p10} to ${result[key].p90}.`));
+  const points = sides.map(([, , place]) => pointBands(result.scores.filter(row => row[place]).map(row => [row[0], row[place]])));
+  const span = ([low, high]) => low === high ? `${low}` : `${low} to ${high}`, middle = key => `${result[key].p10} to ${result[key].p90}`;
+  const teams = figure(mirrored(sides.map(([key, id], i) => ({
+    id, name: fullName(d, id), bands: points[i], range: [result[key].p10, result[key].p90], expected: result[key].expected, fill: key + "-fill",
+  })), ({ id }, ends) => `${nameOf(d, id)} scores ${span(ends)}`, `Chance of each score, ${fullName(d, game.away)} above the axis and ${fullName(d, game.home)} below it`),
+  `The chance of each final score, in bands of three points: ${fullName(d, game.away)} above the axis, ${fullName(d, game.home)} below it, on the same scales. Shaded: the middle 80%, ${middle("away")} for ${nameOf(d, game.away)} and ${middle("home")} for ${nameOf(d, game.home)}.`);
 
-  const { margin, total } = result, marginAt = v => .5 + (Math.abs(v) <= .5 ? v : Math.sign(v) * (.5 + (Math.abs(v) - .5) / 3));
-  const lean = marginBands(margin.chances), sums = pointBands(total.chances, 5), tie = lean.find(b => b.k === 0)?.chance || 0;
+  const { margin } = result, marginAt = v => .5 + (Math.abs(v) <= .5 ? v : Math.sign(v) * (.5 + (Math.abs(v) - .5) / 3));
+  const lean = marginBands(margin.chances), tie = lean.find(b => b.k === 0)?.chance || 0;
   const said = ends => ends[0] === 0 && ends[1] === 0 ? "A tie" : `${nameOf(d, ends[0] > 0 ? game.home : game.away)} wins by ${span(ends.map(Math.abs).sort((a, b) => a - b))}`;
   const winning = figure(distribution({
     bands: lean, at: marginAt, range: [margin.p10, margin.p90], fill: k => k > 0 ? "home-fill" : k < 0 ? "away-fill" : "tie-fill",
@@ -323,19 +357,15 @@ function graphs(d, game) {
     ticks: tens(lean[0].ends[0], lean.at(-1).ends[1], 10), tick: v => String(Math.abs(v)), says: said, sides: [`\u2190 ${nameOf(d, game.away)} wins`, `${nameOf(d, game.home)} wins \u2192`],
     name: `Chance of each winning margin, ${matchup(d, game)}`,
   }), `The winning margin, in bands of three points on each side of a tie. The bars on ${nameOf(d, game.home)}'s side add up to its ${percent(result.home.win_probability)} win chance${tie ? `, with half of the ${percent(tie, 1)} for a tie` : ""}. Shaded: the middle 80%, ${byText(d, game, margin.p10)} to ${byText(d, game, margin.p90)}.`);
-  const added = figure(distribution({
-    bands: sums, at: v => (v + .5) / 5, range: [total.p10, total.p90], fill: () => "tie-fill",
-    predicted: { value: home + away, text: `predicted ${fixed(home + away, 1)}` }, axis: "both teams' points added", ticks: tens(sums[0].ends[0], sums.at(-1).ends[1], 20), tick: String,
-    says: ends => `${span(ends)} points in total`, name: `Chance of each total, ${matchup(d, game)}`,
-  }), `The total, in bands of five points. Shaded: the middle 80%, ${total.p10} to ${total.p90}.`);
 
   const values = (heads, rows) => h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, heads.map((x, i) => h(i ? "th.num" : "th", null, x)))),
     h("tbody", null, rows.map(row => h("tr", null, row.map((x, i) => h(i ? "td.num" : "td", null, x)))))));
   const share = chance => chance ? percent(chance, 1) : "\u2013", both = [];
-  for (let k = scale.first; k <= scale.last; k++) both.push([span([3 * k, 3 * k + 2]), ...points.map(bands => share(bands.find(b => b.k === k)?.chance))]);
-  return [...teams, winning, added, h("details", null, h("summary", null, "The same chances as tables"),
+  const ks = points.flat().map(b => b.k);
+  for (let k = Math.min(...ks); k <= Math.max(...ks); k++) both.push([span([3 * k, 3 * k + 2]), ...points.map(bands => share(bands.find(b => b.k === k)?.chance))]);
+  return [teams, winning, h("details", null, h("summary", null, "The same chances as tables"),
     values(["Points", nameOf(d, game.away), nameOf(d, game.home)], both),
-    values(["Margin", "Chance"], lean.map(b => [said(b.ends), share(b.chance)])), values(["Total", "Chance"], sums.map(b => [span(b.ends), share(b.chance)])))];
+    values(["Margin", "Chance"], lean.map(b => [said(b.ends), share(b.chance)])))];
 }
 
 /** How often teams given each chance really won. */

@@ -261,6 +261,14 @@ results.heights = game.all(e => e.tag === "svg" && /^Chance of each/.test(e.attr
   return ["away-fill", "tie-fill", "home-fill"].map(sum);
 });
 results.game = game.text();
+// Tapping the highest bar's place reads its chance, for the team above the axis and the one below it.
+const shared = game.all(e => e.tag === "svg" && /^Chance of each score/.test(e.attributes["aria-label"]))[0], drawn = shared.children.filter(e => e instanceof Element);
+results.taps = ["away", "home"].map(side => {
+  const tallest = drawn.filter(e => e.attributes.class === side + "-fill").reduce((a, b) => +b.attributes.height > +a.attributes.height ? b : a);
+  const hit = drawn.filter(e => e.events.click && Math.abs(e.attributes.x - tallest.attributes.x + 1) < .01)[side === "away" ? 0 : 1];
+  hit.events.click();
+  return /Team \w+ scores \d+ to \d+: [\d.]+%|\w+ scores \d+ to \d+: [\d.]+%/.exec(game.text())?.[0];
+});
 
 // A finished game shows its final score; a week without games gives way to the next that has some.
 const over = structuredClone(file), gap = structuredClone(file);
