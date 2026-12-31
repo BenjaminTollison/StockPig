@@ -56,6 +56,26 @@ SEC_TEAM_IDS = {
 
 FEATURE_COLUMNS = list(stat_processing.MATCHUP_FEATURES)
 
+# What each input is, in words. The defence is the opponent's.
+FEATURE_LABELS = {
+    "is_home": "Playing at home",
+    "off_epa_per_play": "Offence: expected points added per play",
+    "off_pass_epa_per_play": "Offence: per pass play",
+    "off_rush_epa_per_play": "Offence: per rush",
+    "off_success_rate": "Offence: share of plays that gained expected points",
+    "off_pass_rate": "Offence: share of plays that were passes",
+    "off_turnover_rate": "Offence: turnovers per play",
+    "off_points_per_game": "Offence: points per game",
+    "off_plays_per_game": "Offence: plays per game",
+    "def_epa_allowed_per_play": "Defence: expected points allowed per play",
+    "def_pass_epa_allowed_per_play": "Defence: per pass play",
+    "def_rush_epa_allowed_per_play": "Defence: per rush",
+    "def_success_rate_allowed": "Defence: share of plays that gained expected points",
+    "def_sack_rate": "Defence: sacks per pass play",
+    "def_turnover_forced_rate": "Defence: turnovers won per play",
+    "def_points_allowed_per_game": "Defence: points allowed per game",
+}
+
 
 
 # =============================================================================

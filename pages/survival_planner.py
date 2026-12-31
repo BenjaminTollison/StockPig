@@ -7,9 +7,20 @@ import math
 import pandas as pd
 import streamlit as st
 
+import charts
+import paper
 import predictor_core_gpu as predictor
 import score_outcomes
-from college_page import college_week, load_schedule_only, rankings, show_probabilities, untrained_week
+from college_page import (
+    accuracy_line,
+    college_week,
+    load_schedule_only,
+    plan_table,
+    ranking_table,
+    rankings,
+    show_probabilities,
+    untrained_week,
+)
 from pickem import optimize_plan, recommendation_table
 from pickem_settings import settings_box
 from survival_plan import (
@@ -22,7 +33,7 @@ from survival_plan import (
 from training_box import training_box
 
 
-def _score_distribution_svg(chart: dict) -> str:
+def _score_distribution_svg(chart: dict, number: int) -> str:
     """Render winner (blue) and loser (red) on one print-safe SVG chart."""
     comparison = chart["comparison_distribution"].copy()
     if comparison.empty:
@@ -89,7 +100,7 @@ def _score_distribution_svg(chart: dict) -> str:
         winner_bars.append(
             f'<rect x="{center_x - bar_width:.2f}" '
             f'y="{winner_y:.2f}" width="{bar_width:.2f}" '
-            f'height="{winner_height:.2f}" fill="#4c78a8" '
+            f'height="{winner_height:.2f}" fill="#257de0" '
             f'fill-opacity="0.90" />'
         )
 
@@ -100,7 +111,7 @@ def _score_distribution_svg(chart: dict) -> str:
         loser_bars.append(
             f'<rect x="{center_x:.2f}" '
             f'y="{loser_y:.2f}" width="{bar_width:.2f}" '
-            f'height="{loser_height:.2f}" fill="#d62728" '
+            f'height="{loser_height:.2f}" fill="#f47230" '
             f'fill-opacity="0.82" />'
         )
 
@@ -146,28 +157,27 @@ def _score_distribution_svg(chart: dict) -> str:
 
     legend = (
         f'<rect x="{left:.2f}" y="8" width="11" height="11" '
-        f'fill="#4c78a8" />'
+        f'fill="#257de0" />'
         f'<text x="{left + 16:.2f}" y="18" font-size="11">'
         f'{winner_label} — projected winner '
-        f'({100 * float(chart["winner_win_probability"]):.1f}%)'
+        f'({paper.percent(float(chart["winner_win_probability"]), 1)})'
         f'</text>'
         f'<rect x="{left + 300:.2f}" y="8" width="11" height="11" '
-        f'fill="#d62728" />'
+        f'fill="#f47230" />'
         f'<text x="{left + 316:.2f}" y="18" font-size="11">'
         f'{loser_label} — projected loser '
-        f'({100 * float(chart["loser_win_probability"]):.1f}%)'
+        f'({paper.percent(float(chart["loser_win_probability"]), 1)})'
         f'</text>'
     )
 
     return (
-        f'<div class="score-chart-block">'
-        f'<h3>{matchup} score distributions</h3>'
-        f'<p class="muted">'
-        f'<strong style="color:#4c78a8">{winner_label}</strong>: '
+        f'<figure>'
+        f'<p class="paper-caption"><b>Figure {number}.</b> {matchup}. '
+        f'<strong style="color:#257de0">{winner_label}</strong>: '
         f'expected {float(chart["winner_expected_score"]):.1f}, '
         f'80% range {float(chart["winner_p10"]):.0f}–'
         f'{float(chart["winner_p90"]):.0f} &nbsp;|&nbsp; '
-        f'<strong style="color:#d62728">{loser_label}</strong>: '
+        f'<strong style="color:#f47230">{loser_label}</strong>: '
         f'expected {float(chart["loser_expected_score"]):.1f}, '
         f'80% range {float(chart["loser_p10"]):.0f}–'
         f'{float(chart["loser_p90"]):.0f}'
@@ -184,235 +194,74 @@ def _score_distribution_svg(chart: dict) -> str:
         + "".join(x_ticks)
         + f'<text x="{left + plot_width / 2:.2f}" y="{height - 1:.2f}" '
           f'text-anchor="middle" font-size="11">Team score</text>'
-        + "</svg></div>"
+        + "</svg></figure>"
     )
 
 
-def _recommended_score_charts_html(charts: list[dict]) -> str:
-    if not charts:
+def _recommended_score_charts_html(found: list[dict]) -> str:
+    if not found:
         return "<p>No recommended-pick score charts are available.</p>"
 
-    rendered = "".join(_score_distribution_svg(chart) for chart in charts)
-    return f'<div class="score-chart-grid">{rendered}</div>'
+    rendered = "".join(_score_distribution_svg(chart, number) for number, chart in enumerate(found, start=1))
+    return rendered
 
 
 # =============================================================================
 # Print-friendly report
 # =============================================================================
 
-def _table_html(df: pd.DataFrame) -> str:
-    return df.to_html(
-        index=False,
-        border=0,
-        classes="report-table",
-        justify="left",
-    )
-
-
 def build_print_report(
     season: int,
-    planning_start_week: int,
+    week: int,
     goal_week: int,
     last_week: int,
-    lookback_games: int,
     already_used_names: list[str],
     rankings: pd.DataFrame,
     score_predictions: pd.DataFrame,
     overall_recommendations: pd.DataFrame,
     goal_recommendations: pd.DataFrame,
     recommended_score_charts: list[dict],
-    overall_survival: float,
-    goal_survival: float,
-    validation_metrics: dict[str, float],
-    precision_note: str,
+    abstract: str,
     training_line: str,
+    precision_note: str,
 ) -> str:
-    used_text = (
-        ", ".join(html.escape(name) for name in already_used_names)
-        if already_used_names
-        else "None"
-    )
-    generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    score_charts_html = _recommended_score_charts_html(
-        recommended_score_charts
-    )
+    used = ", ".join(already_used_names) or "none"
+    # With the last week as the goal, both plans are the same.
+    same = goal_week == last_week
+    tables = [
+        (rankings, f"The 16 SEC teams entering Week {week}. Scores are percentiles within the conference, averaged."),
+        (overall_recommendations, f"The best plan from Week {week} through Week {last_week}."),
+        *([] if same else [(goal_recommendations, f"The best plan to survive through Week {goal_week}.")]),
+        (score_predictions, f"Predicted scores for Week {week}."),
+    ]
+    shown = [
+        f'<p class="paper-caption"><b>Table {number}.</b> {html.escape(caption)}</p>'
+        + paper.table_html(paper.percents(data), **{name: ".1f" for name in data.select_dtypes("float")})
+        for number, (data, caption) in enumerate(tables, start=1)
+    ]
 
-    return f"""<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>SEC Pick'em Survival Report</title>
-<style>
-    :root {{
-        font-family: Arial, Helvetica, sans-serif;
-        color: #111;
-        background: #fff;
-    }}
-    body {{
-        margin: 0 auto;
-        max-width: 1100px;
-        padding: 28px;
-        line-height: 1.30;
-    }}
-    h1, h2, h3 {{ margin-bottom: 0.35rem; }}
-    h3 {{ font-size: 1rem; }}
-    .muted {{ color: #555; }}
-    .summary {{
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 10px;
-        margin: 14px 0 18px;
-    }}
-    .card {{
-        border: 1px solid #bbb;
-        border-radius: 8px;
-        padding: 10px;
-    }}
-    .card strong {{
-        display: block;
-        font-size: 1.25rem;
-        margin-top: 3px;
-    }}
-    .report-table {{
-        border-collapse: collapse;
-        width: 100%;
-        margin: 8px 0 18px;
-        font-size: 0.86rem;
-    }}
-    .report-table th, .report-table td {{
-        border: 1px solid #bbb;
-        padding: 5px 7px;
-        text-align: left;
-        vertical-align: top;
-    }}
-    .report-table th {{ background: #f1f1f1; }}
-    .page-break {{
-        break-before: page;
-        page-break-before: always;
-    }}
-    .plans-page {{
-        break-inside: avoid;
-        page-break-inside: avoid;
-    }}
-    .plans-page .report-table {{
-        font-size: 0.75rem;
-        margin-bottom: 10px;
-    }}
-    .plans-page .report-table th,
-    .plans-page .report-table td {{
-        padding: 3px 5px;
-    }}
-    .score-chart-grid {{
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px;
-        align-items: start;
-    }}
-    .score-chart-grid .score-chart-block:only-child {{
-        grid-column: 1 / -1;
-        max-width: 760px;
-        margin: 0 auto;
-        width: 100%;
-    }}
-    .score-chart-block {{
-        border: 1px solid #ccc;
-        border-radius: 8px;
-        padding: 8px 10px 4px;
-        break-inside: avoid;
-        page-break-inside: avoid;
-    }}
-    .score-chart-block p {{
-        margin-top: 0;
-        font-size: 0.82rem;
-    }}
-    .score-chart-block svg {{
-        display: block;
-        width: 100%;
-        height: auto;
-    }}
-    @media print {{
-        @page {{ margin: 0.45in; }}
-        body {{ max-width: none; padding: 0; }}
-        .summary {{ grid-template-columns: repeat(4, 1fr); }}
-        h2, h3 {{ break-after: avoid; page-break-after: avoid; }}
-        .report-table {{ break-inside: auto; }}
-        .report-table tr {{ break-inside: avoid; page-break-inside: avoid; }}
-        .plans-page {{
-            break-inside: avoid;
-            page-break-inside: avoid;
-        }}
-    }}
-</style>
-</head>
-<body>
-<h1>SEC Pick'em Survival Report</h1>
-<p class="muted">Generated {generated}. {html.escape(training_line)}</p>
+    def section(number: int, title: str) -> str:
+        return f"<h2><span>{number}</span>{html.escape(title)}</h2>"
 
-<p>
-<strong>Season:</strong> {int(season)} &nbsp;|&nbsp;
-<strong>Planning week:</strong> {int(planning_start_week)} &nbsp;|&nbsp;
-<strong>Goal survival week:</strong> {int(goal_week)} &nbsp;|&nbsp;
-<strong>Lookback:</strong> {int(lookback_games)} games
-</p>
-<p><strong>Already-used SEC teams:</strong> {used_text}</p>
-
-<div class="summary">
-    <div class="card">Overall season survival<strong>{100 * overall_survival:.2f}%</strong></div>
-    <div class="card">Survival through Week {int(goal_week)}<strong>{100 * goal_survival:.2f}%</strong></div>
-    <div class="card">Validation MAE<strong>{validation_metrics['mae']:.2f} pts</strong></div>
-    <div class="card">Validation RMSE<strong>{validation_metrics['rmse']:.2f} pts</strong></div>
-</div>
-
-<h2>1. Current SEC Team Ranking</h2>
-{_table_html(rankings)}
-
-<div class="page-break"></div>
-<section class="plans-page">
-<h2>2. Best Overall Survival Plan</h2>
-<p>Optimized from Week {int(planning_start_week)} through Week {int(last_week)}.</p>
-{_table_html(overall_recommendations)}
-
-<h2>3. Best Plan to Reach Goal Week {int(goal_week)}</h2>
-<p>Optimized only through the selected goal horizon.</p>
-{_table_html(goal_recommendations)}
-</section>
-
-<div class="page-break"></div>
-<section class="score-page">
-<h2>4. Week {int(planning_start_week)} Score Predictor</h2>
-{_table_html(score_predictions)}
-
-<h2>Recommended Pick Score Distribution</h2>
-<p class="muted">
-Each graph compares both teams in the recommended matchup. Blue is the
-model-projected winner and red is the projected loser. Double-pick weeks show
-two matchup graphs.
-</p>
-{score_charts_html}
-</section>
-
-<p class="muted">
-Probabilities are model estimates. Future-week features are frozen at the
-planning week so later results do not leak into the plan. Cross-game outcomes
-are treated as independent when multiplying survival probabilities.
-{html.escape(precision_note)}
-</p>
-</body>
-</html>
-"""
-
+    return paper.document(f"SEC Survival Report for Week {week}, {season}", abstract, [
+        f"<p>Teams already used: {html.escape(used)}. {html.escape(training_line)}</p>",
+        section(1, "Team ranking"), shown[0],
+        '<div class="new-page"></div>', section(2, "Recommended plans"), *shown[1:-1],
+        '<div class="new-page"></div>', section(3, "Predicted scores"), shown[-1],
+        section(4, "Recommended picks in detail"),
+        "<p>Each figure shows how often both teams reach each score. Blue is the likelier winner.</p>",
+        _recommended_score_charts_html(recommended_score_charts),
+        section(5, "Limits"),
+        "<p>Later weeks use each team's form as it stood entering the planning week, so later results can't leak in. "
+        f"Survival multiplies the win chances, as if games didn't affect each other. {html.escape(precision_note)}</p>",
+    ])
 
 
 # =============================================================================
 # Streamlit page
 # =============================================================================
 
-st.title("🛡️ SEC Pick'em Survival Planner")
-st.caption(
-    "The current SEC ranking, the planning-week score "
-    "predictor, a full-season survival plan, a goal-week survival plan, and a "
-    "print-friendly downloadable report."
-)
+head = paper.start("SEC Survival Report")
 
 rules = settings_box("college", 16)
 settings = training_box("college")
@@ -445,7 +294,7 @@ planning_start_week = st.selectbox(
     index=planning_options.index(current_week),
     format_func=lambda week: (
         f"Week {week}"
-        + (" — TWO PICKS" if week in rules.double_weeks else "")
+        + (" (two picks)" if week in rules.double_weeks else "")
     ),
 )
 
@@ -581,6 +430,8 @@ if rules.once_only and remaining_teams < season_slots:
     )
     st.stop()
 
+title = f"SEC Survival Report for Week {int(planning_start_week)}, {int(season)}"
+head.write(title)
 made = college_week(int(season), int(planning_start_week), settings)
 if made is None:
     untrained_week(int(season), int(planning_start_week), settings)
@@ -603,168 +454,96 @@ except ValueError as exc:
     st.error(str(exc))
     st.stop()
 
-metrics = {
-    "mae": bundle.mae,
-    "rmse": bundle.rmse,
-    "r2": bundle.r2,
-    "validation_rows": bundle.validation_rows,
-}
 precision_note = score_outcomes.precision_note(bundle.paired_residuals, bundle.all_residuals)
 overall_recommendations = recommendation_table(overall_plan, probabilities)
 goal_recommendations = recommendation_table(goal_plan, probabilities)
-score_predictions = score_prediction_table(probabilities, int(planning_start_week))
+score_predictions = score_prediction_table(probabilities, int(planning_start_week)).rename(
+    columns={"Win %": "Win chance %"}
+)
 score_charts = build_recommended_pick_score_charts(
     probabilities=probabilities,
     plan=overall_plan,
     bundle=bundle,
     planning_start_week=int(planning_start_week),
 )
+first_pick = overall_recommendations["Recommended Pick(s)"].iloc[0]
+abstract = (
+    f"For Week {int(planning_start_week)} we recommend {first_pick}. The best plan survives through Week {rules.last_week} "
+    f"with probability {paper.percent(overall_survival, 1)}"
+    + ("" if goal_week == rules.last_week else
+       f"; planning only as far as Week {int(goal_week)}, {paper.percent(goal_survival, 1)}")
+    + f". The model learned from {made.record.rows:,} team scores from games before that week. "
+    + accuracy_line(bundle)
+)
+head.write(title, abstract)
 report_html = build_print_report(
     season=int(season),
-    planning_start_week=int(planning_start_week),
+    week=int(planning_start_week),
     goal_week=int(goal_week),
     last_week=rules.last_week,
-    lookback_games=settings.lookback_games,
     already_used_names=list(already_used_names),
     rankings=current_rankings,
     score_predictions=score_predictions,
     overall_recommendations=overall_recommendations,
     goal_recommendations=goal_recommendations,
     recommended_score_charts=score_charts,
-    overall_survival=overall_survival,
-    goal_survival=goal_survival,
-    validation_metrics=metrics,
+    abstract=abstract,
+    training_line=" ".join([
+        made.record.line("college") + ".", *made.changes,
+        f"Report made {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC.",
+    ]),
     precision_note=precision_note,
-    training_line=" ".join([made.record.line("college") + ".", *made.changes]),
 )
 
-st.divider()
+paper.section("Team ranking")
+ranking_table(current_rankings)
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric(
-    "Season survival",
-    f'{100 * overall_survival:.2f}%',
+paper.section("Recommended plans")
+plan_table(
+    overall_recommendations, f"The best plan from Week {int(planning_start_week)} through Week {rules.last_week}."
 )
-m2.metric(
-    f"Survive through Week {int(goal_week)}",
-    f'{100 * goal_survival:.2f}%',
-)
-m3.metric("Validation MAE", f"{metrics['mae']:.2f} pts")
-m4.metric(
-    "Training rows",
-    f'{made.record.rows:,}',
-)
-st.subheader(
-    f"1. Current SEC ranking entering Week {int(planning_start_week)}"
-)
-st.dataframe(
-    current_rankings,
-    hide_index=True,
-    use_container_width=True,
-)
+if goal_week != rules.last_week:
+    plan_table(goal_recommendations, (
+        f"The best plan to survive through Week {int(goal_week)}. It can use strong teams sooner, because it saves none "
+        "for later weeks."
+    ))
 
-st.subheader("2. Best overall survival plan")
-st.caption(
-    f"Optimized jointly from Week {int(planning_start_week)} through Week {rules.last_week}."
-)
-st.dataframe(
-    overall_recommendations,
-    hide_index=True,
-    use_container_width=True,
-)
-
-st.subheader(
-    f"3. Best choices to make it through goal Week {int(goal_week)}"
-)
-st.caption(
-    "This horizon can use strong teams more aggressively because it does "
-    "not reserve them for weeks after the selected goal."
-)
-st.dataframe(
-    goal_recommendations,
-    hide_index=True,
-    use_container_width=True,
-)
-
-st.subheader(
-    f"4. Week {int(planning_start_week)} score predictor"
-)
+paper.section("Predicted scores")
 if score_predictions.empty:
-    st.warning(
-        f"No SEC-related games were modeled for Week "
-        f"{int(planning_start_week)}."
-    )
+    st.warning(f"No SEC games were predicted for Week {int(planning_start_week)}.")
 else:
-    st.dataframe(
-        score_predictions,
-        hide_index=True,
-        use_container_width=True,
+    paper.table(
+        paper.percents(score_predictions), f"Predicted scores for Week {int(planning_start_week)}.",
+        **{name: ".1f" for name in score_predictions.select_dtypes("float")},
     )
 
-st.markdown("#### Recommended pick score distribution")
-st.caption(
-    "Both teams use the same held-out prediction errors as the Score "
-    "Predictor. Blue is the model-projected winner; red is "
-    "the projected loser."
-)
-
-def render_score_comparison(chart: dict) -> None:
-    winner_team = chart["winner_team"]
-    loser_team = chart["loser_team"]
-
-    st.markdown(
-        f'**{chart["matchup"]}** — '
-        f'🔵 {winner_team} vs 🔴 {loser_team}'
-    )
-    st.bar_chart(
-        chart["comparison_distribution"],
-        x="Score",
-        y=[winner_team, loser_team],
-        color=["#4c78a8", "#d62728"],
-        stack=False,
-        use_container_width=True,
-    )
-    st.caption(
-        f'🔵 {winner_team}: '
-        f'{100 * chart["winner_win_probability"]:.1f}% win • '
-        f'expected {chart["winner_expected_score"]:.1f} • '
-        f'80% range {chart["winner_p10"]:.0f}–'
-        f'{chart["winner_p90"]:.0f}  |  '
-        f'🔴 {loser_team}: '
-        f'{100 * chart["loser_win_probability"]:.1f}% win • '
-        f'expected {chart["loser_expected_score"]:.1f} • '
-        f'80% range {chart["loser_p10"]:.0f}–'
-        f'{chart["loser_p90"]:.0f}'
-    )
-
+paper.section("Recommended picks in detail")
 if not score_charts:
     st.warning("No recommended-pick score distributions are available.")
-elif len(score_charts) == 1:
-    render_score_comparison(score_charts[0])
-else:
-    columns = st.columns(len(score_charts))
-    for column, chart in zip(columns, score_charts):
-        with column:
-            render_score_comparison(chart)
+for chart in score_charts:
+    spread = chart["comparison_distribution"]
+    paper.figure(
+        charts.team_scores([(chart[side], spread["Score"], spread[chart[side]]) for side in ("winner_team", "loser_team")]),
+        f"{chart['matchup']}. " + " ".join(
+            f"{chart[side + '_team']} wins {paper.percent(chart[side + '_win_probability'], 1)} of the time, expects "
+            f"{chart[side + '_expected_score']:.1f} points and scores {chart[side + '_p10']:.0f} to "
+            f"{chart[side + '_p90']:.0f} in 80% of outcomes."
+            for side in ("winner", "loser")
+        ),
+    )
 
-st.subheader("5. Print-friendly report")
 st.download_button(
-    "Download print-friendly HTML report",
+    "Download this report for printing",
     data=report_html.encode("utf-8"),
     file_name=(
         f"sec_pickem_survival_{int(season)}_week_"
         f"{int(planning_start_week)}_to_{int(goal_week)}.html"
     ),
     mime="text/html",
-    use_container_width=True,
-)
-st.caption(
-    "The report inserts page breaks between Rankings, the two Best Plan "
-    "tables, and the Week score predictor + distribution graph(s). Open it "
-    "in a browser and use Print → Save as PDF."
+    width="stretch",
 )
 
-with st.expander("All modeled SEC win probabilities by week"):
+with st.expander("Every win chance by week"):
     show_probabilities(probabilities)
 
 st.warning(

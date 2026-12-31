@@ -14,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from score_outcomes import percent
 from scipy.optimize import linear_sum_assignment
 
 log = logging.getLogger(__name__)
@@ -242,7 +244,7 @@ def recommendation_table(plan: list[tuple[int, tuple]], probabilities: pd.DataFr
             "Opponent(s)": " + ".join(
                 f'{row["opponent"]} ({"@" if row["location"] == "Away" else "vs"})' for row in selected
             ),
-            "Win Probability": " + ".join(f'{100 * float(row["win_probability"]):.1f}%' for row in selected),
+            "Win Probability": " + ".join(percent(float(row["win_probability"]), 1) for row in selected),
             "Week Survival %": round(100 * chance, 2),
             "Cumulative Survival %": round(100 * cumulative, 2),
         })

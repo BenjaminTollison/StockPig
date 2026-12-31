@@ -6,6 +6,8 @@ import streamlit as st
 from scipy.stats import norm
 
 import cfb_data
+import charts
+import paper
 from data_watch import data_line, data_version, first_seen
 from rating_data import team_ratings
 from sportsdataverse.cfb.cfb_game_predict import cfb_predict_games
@@ -28,7 +30,7 @@ SEASON = 2026
 
 st.set_page_config(
     page_title="SEC Monte-Carlo Score Predictor",
-    page_icon="🏈",
+
     layout="wide",
 )
 
@@ -419,13 +421,11 @@ def score_distribution(scores):
 # DASHBOARD
 # ---------------------------------------------------------
 
-st.title("🏈 SEC Monte-Carlo Weekly Score Predictor")
-
-st.caption(
-    "Expected scores and simulated score probabilities "
-    "using SportsDataverse CFB efficiency ratings."
+head = paper.start("Monte-Carlo Cross-Check")
+st.markdown(
+    "**A development cross-check, not a recommendation.** It predicts SEC games with SportsDataverse's own ratings model, "
+    "so the other pages' statistics can be compared with an independent one."
 )
-
 
 used_version = data_version("college", SEASONS)
 schedule = load_schedule(used_version)
@@ -448,7 +448,7 @@ available_weeks = sorted(
 )
 
 
-week = st.sidebar.selectbox(
+week = st.selectbox(
     "Week",
     available_weeks,
     index=(
@@ -457,13 +457,6 @@ week = st.sidebar.selectbox(
         else 0
     ),
 )
-
-if GPU_AVAILABLE:
-    st.sidebar.success(
-        f"GPU acceleration: {torch.cuda.get_device_name(0)}"
-    )
-else:
-    st.sidebar.warning("GPU unavailable — using CPU")
 
 sec_games = get_sec_games(
     schedule,
@@ -504,45 +497,15 @@ margin_sd = estimate_margin_sd(predictions)
 # SUMMARY TABLE
 # ---------------------------------------------------------
 
-summary = predictions[
-    [
-        "away_team",
-        "home_team",
-        "expected_away_score",
-        "expected_home_score",
-        "home_win_prob",
-    ]
-].copy()
-
-
-summary["expected_away_score"] = (
-    summary["expected_away_score"].round(1)
-)
-
-summary["expected_home_score"] = (
-    summary["expected_home_score"].round(1)
-)
-
-summary["home_win_prob"] = (
-    summary["home_win_prob"] * 100
-).round(1)
-
-
-summary.columns = [
-    "Away",
-    "Home",
-    "Away Expected",
-    "Home Expected",
-    "Home Win %",
-]
-
-
-st.subheader(f"SEC Week {week}")
-
-st.dataframe(
-    summary,
-    use_container_width=True,
-    hide_index=True,
+head.write(f"Monte-Carlo Cross-Check for Week {week}, {SEASON}")
+paper.section("Predicted scores")
+paper.table(
+    pd.DataFrame({
+        "Away": predictions["away_team"], "Home": predictions["home_team"],
+        "Away points": predictions["expected_away_score"], "Home points": predictions["expected_home_score"],
+        "Home wins": [paper.percent(chance, 1) for chance in predictions["home_win_prob"]],
+    }),
+    f"SportsDataverse's expected scores for Week {week}.", **{"Away points": ".1f", "Home points": ".1f"},
 )
 
 
@@ -557,8 +520,9 @@ game_labels = {
 }
 
 
+paper.section("One game in detail")
 selected_game = st.selectbox(
-    "Select matchup",
+    "Game",
     list(game_labels.keys()),
     format_func=lambda x: game_labels[x],
 )
@@ -577,147 +541,29 @@ home_scores, away_scores = simulate_game(
 
 
 # ---------------------------------------------------------
-# GAME HEADER
+# ONE GAME
 # ---------------------------------------------------------
 
-st.header(
-    f'{game["away_team"]} @ {game["home_team"]}'
+sides = (
+    (game["away_team"], game["expected_away_score"], 1 - game["home_win_prob"], away_scores),
+    (game["home_team"], game["expected_home_score"], game["home_win_prob"], home_scores),
 )
-
-
-col1, col2, col3 = st.columns(3)
-
-
-with col1:
-
-    st.metric(
-        f'{game["away_team"]} expected',
-        f'{game["expected_away_score"]:.1f}',
+for column, (team, expected, win, scores) in zip(st.columns(2), sides):
+    column.metric(team, f"{expected:.1f} points")
+    column.markdown(
+        f"Wins **{paper.percent(win, 1)}** of the time. Scores {np.percentile(scores, 10):.0f} to "
+        f"{np.percentile(scores, 90):.0f} in 80% of simulations."
     )
-
-
-with col2:
-
-    st.metric(
-        f'{game["home_team"]} expected',
-        f'{game["expected_home_score"]:.1f}',
-    )
-
-
-with col3:
-
-    st.metric(
-        f'{game["home_team"]} win probability',
-        f'{game["home_win_prob"] * 100:.1f}%',
-    )
-
-
-# ---------------------------------------------------------
-# DISTRIBUTIONS
-# ---------------------------------------------------------
-
-away_distribution = score_distribution(
-    away_scores
+paper.figure(
+    charts.team_scores([(team, scores) for team, _, _, scores in sides]),
+    f"How often each team lands in each three-point band, in {len(home_scores):,} simulated games.",
 )
-
-home_distribution = score_distribution(
-    home_scores
+tops = [score_distribution(scores).sort_values("Probability", ascending=False).head(10) for _, _, _, scores in sides]
+paper.table(
+    pd.DataFrame({
+        column: values for (team, *_), top in zip(sides, tops)
+        for column, values in ((team, top["Score"].to_numpy()), (f"{team} chance", top["Probability"].to_numpy()))
+    }),
+    "The likeliest exact scores for each team, separately.",
+    **{f"{team} chance": ".1%" for team, *_ in sides},
 )
-
-
-left, right = st.columns(2)
-
-
-with left:
-
-    st.subheader(
-        game["away_team"]
-    )
-
-    st.bar_chart(
-        away_distribution,
-        x="Score",
-        y="Probability",
-    )
-
-    st.write(
-        "80% score range:",
-        f"{np.percentile(away_scores, 10):.0f}"
-        " – "
-        f"{np.percentile(away_scores, 90):.0f}",
-    )
-
-
-with right:
-
-    st.subheader(
-        game["home_team"]
-    )
-
-    st.bar_chart(
-        home_distribution,
-        x="Score",
-        y="Probability",
-    )
-
-    st.write(
-        "80% score range:",
-        f"{np.percentile(home_scores, 10):.0f}"
-        " – "
-        f"{np.percentile(home_scores, 90):.0f}",
-    )
-
-
-# ---------------------------------------------------------
-# MOST LIKELY EXACT SCORES
-# ---------------------------------------------------------
-
-st.subheader("Most likely exact scores")
-
-
-away_top = (
-    away_distribution
-    .sort_values(
-        "Probability",
-        ascending=False,
-    )
-    .head(10)
-    .copy()
-)
-
-home_top = (
-    home_distribution
-    .sort_values(
-        "Probability",
-        ascending=False,
-    )
-    .head(10)
-    .copy()
-)
-
-
-away_top["Probability"] *= 100
-home_top["Probability"] *= 100
-
-
-left, right = st.columns(2)
-
-
-with left:
-
-    st.write(game["away_team"])
-
-    st.dataframe(
-        away_top,
-        hide_index=True,
-    )
-
-
-with right:
-
-    st.write(game["home_team"])
-
-    st.dataframe(
-        home_top,
-        hide_index=True,
-    )

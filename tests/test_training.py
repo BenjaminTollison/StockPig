@@ -1,6 +1,7 @@
 """Training happens only on request, and a saved model is only used where it is honest to."""
 
 from pathlib import Path
+import io
 import sys
 import tempfile
 import unittest
@@ -180,17 +181,22 @@ class PageTests(Folders):
     def text(self, app):
         return " ".join(x.value for x in (*app.markdown, *app.warning, *app.caption))
 
+    def tables(self, app):
+        """The ruled tables on a page, in order."""
+        found = [x.proto.body for x in app.get("html") if "<table>" in x.proto.body]
+        return [pd.read_html(io.StringIO(body))[0] for body in found]
+
     def test_nfl_trains_only_on_the_button(self):
         calls = self.trained["nfl"]
         page = self.open("nfl_scores")
         self.choose(page, "Season", 2025)
         self.choose(page, "Week", 10)
         self.assertIn("No model has been trained for Week 10, 2025", self.text(page))
-        self.assertEqual(len(page.dataframe[0].value), 14)
+        self.assertEqual(len(self.tables(page)[0]), 14)
         self.assertEqual(calls.call_count, 0)
         self.press(page, "Train")
         self.assertEqual(calls.call_count, 1)
-        self.assertIn("Predicted score", page.dataframe[0].value.columns)
+        self.assertIn("Predicted score", self.tables(page)[0].columns)
 
         # Another week, both directions.
         self.choose(page, "Week", 12)
@@ -251,11 +257,18 @@ class PageTests(Folders):
         page = self.open("survival_planner")
         self.choose(page, "Plan beginning with", 7)
         self.assertIn("No model has been trained for Week 7", self.text(page))
-        self.assertEqual(len(page.dataframe[1].value), 16)
+        self.assertEqual(len(self.tables(page)[1]), 16)
         self.assertEqual(calls.call_count, 0)
-        self.press(page, "Train")
+        found, plan_season = [], pickem.optimize_plan
+        with mock.patch.object(pickem, "optimize_plan", lambda *a, **k: found.append(plan_season(*a, **k)) or found[-1]):
+            self.press(page, "Train")
         self.assertEqual(calls.call_count, 1)
-        self.assertEqual([m.value for m in page.metric if m.label == "Season survival"], ["40.97%"])
+        self.assertEqual(round(found[0][0], 4), 0.4097)
+        plan = next(t for t in self.tables(page) if "Cumulative Survival" in t.columns)
+        self.assertEqual(plan["Cumulative Survival"].iloc[-1], "41.0%")
+        # The Citadel loses in every held-out outcome, which isn't proof that it can't win.
+        self.assertIn("over 99.9%", plan["Win Probability"].iloc[0])
+        self.assertTrue(any("survives through Week 13 with probability 41.0%" in x.proto.body for x in page.get("html")))
 
         self.choose(page, "Goal survival week", 12)
         self.choose(page, "SEC teams used before replay Week 7", ["Georgia"])
@@ -332,9 +345,9 @@ class PageTests(Folders):
         page = self.open("monte_carlo_app")
         rated = self.patch(rating_data, "cfb_ratings", mock.Mock(side_effect=rating_data.cfb_ratings))
         for week in (12, 13, 12):
-            page.sidebar.selectbox[0].set_value(week)
+            page.selectbox[0].set_value(week)
             self.ok(page.run())
-            self.assertGreater(len(page.dataframe), 0)
+            self.assertGreater(len(self.tables(page)[0]), 0)
         self.assertEqual((rated.call_count, remote.call_count), (2, 0))
 
 

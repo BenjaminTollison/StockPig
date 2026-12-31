@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 
 import nfl_model
+import paper
 import score_outcomes
 from nfl_page import load_games, nfl_week
 from pickem import optimize_plan, recommendation_table
@@ -12,7 +14,7 @@ from training_box import training_box
 st.set_page_config(layout="wide")
 
 
-st.title("NFL Pick'em Planner")
+head = paper.start("NFL Pick'em Planner")
 rules = settings_box("nfl", 18)
 settings = training_box("nfl")
 
@@ -59,6 +61,8 @@ if rules.once_only and week > rules.first_week:
     if used and len(used) != expected:
         st.warning(f"By {name(week)} you'd normally have used {expected} teams. You've chosen {len(used)}.")
 
+title = f"NFL Pick'em Plan from {nfl_model.week_name(season, week)}, {season}"
+head.write(title)
 report = nfl_week(season, week, settings)
 if report is None:
     st.stop()
@@ -80,21 +84,27 @@ except ValueError as error:
     st.error(str(error))
     st.stop()
 
-left, right = st.columns(2)
-for column, title, end, chance, plan in (
-    (left, "Whole season", weeks[-1], season_chance, season_plan),
-    (right, "Goal week", goal, goal_chance, goal_plan),
-):
-    column.metric(f"{title}: survive through {nfl_model.week_name(season, end)}", f"{chance:.1%}")
+last_name, goal_name = nfl_model.week_name(season, weeks[-1]), nfl_model.week_name(season, goal)
+first_picks = recommendation_table(season_plan, chances)["Recommended Pick(s)"].iloc[0]
+head.write(title, (
+    f"For {nfl_model.week_name(season, week)} we recommend {first_picks}. The best plan survives through {last_name} with "
+    f"probability {paper.percent(season_chance, 1)}"
+    + ("." if goal == weeks[-1] else f"; planning only as far as {goal_name}, {paper.percent(goal_chance, 1)}.")
+))
+
+paper.section("Recommended plans")
+for end, chance, plan, what in (
+    (last_name, season_chance, season_plan, "The best plan for the whole season"),
+    (goal_name, goal_chance, goal_plan, "The best plan for the goal week"),
+)[:1 if goal == weeks[-1] else 2]:
     table = recommendation_table(plan, chances)
     table["Week"] = [nfl_model.week_name(season, w) for w in table["Week"]]
-    column.dataframe(
+    paper.table(
         table.drop(columns=["Picks Required", "Week Survival %"]).rename(columns={
             "Recommended Pick(s)": "Pick", "Opponent(s)": "Opponent", "Win Probability": "Win chance",
-            "Cumulative Survival %": "Still alive",
-        }),
-        hide_index=True, width="stretch", height=35 * (len(table) + 1) + 3,
-        column_config={"Still alive": st.column_config.NumberColumn(format="%.1f%%")},
+            "Cumulative Survival %": "Still alive %",
+        }).pipe(paper.percents),
+        f"{what}: it survives through {end} with probability {paper.percent(chance, 1)}.",
     )
 st.caption(
     "Plans cover the regular season. Later weeks use each team's form as it stands now. Survival multiplies the weekly win chances, "
@@ -102,17 +112,11 @@ st.caption(
     + score_outcomes.precision_note(result.errors.paired_residuals, result.errors.all_residuals)
 )
 
-st.header("Every team, every week")
-grid = chances.assign(chance=100 * chances["win_probability"]).pivot(
-    index="team", columns="week", values="chance"
-)
+paper.section("Every team, every week")
+grid = chances.pivot(index="team", columns="week", values="win_probability")
 grid = grid.sort_values(grid.columns[0], ascending=False)
 grid.columns = [nfl_model.week_name(season, w) for w in grid.columns]
-st.dataframe(
-    grid, width="stretch", height=35 * (len(grid) + 1) + 3,
-    column_config={
-        "team": "Team",
-        **{c: st.column_config.NumberColumn(format="%.0f%%") for c in grid.columns},
-    },
+paper.table(
+    grid.map(lambda chance: "" if pd.isna(chance) else paper.percent(chance)).rename_axis("Team").reset_index(),
+    "Win chance by week. A blank is a bye, or a game that's already over.",
 )
-st.caption("Win chance by week. A blank is a bye, or a game that's already over.")

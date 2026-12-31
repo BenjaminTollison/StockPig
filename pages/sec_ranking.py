@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 
+import paper
 from college_page import season_data
 from predictor_core_gpu import get_default_week
 from team_stats import get_team_defense, get_team_offense
@@ -92,7 +93,7 @@ PERCENT_FEATURES = {
 
 st.set_page_config(
     page_title="SEC Team Rankings",
-    page_icon="🏈",
+
     layout="wide",
 )
 
@@ -410,7 +411,7 @@ def feature_rank_detail(
 # Streamlit UI
 # =============================================================================
 
-st.title("🏈 SEC Team Rankings")
+paper.start("SEC Team Rankings")
 st.caption(
     "Ranks all 16 SEC teams using recent offensive and defensive "
     "SportsDataverse play-by-play features."
@@ -536,7 +537,7 @@ overall_tab, offense_tab, defense_tab, detail_tab, method_tab = st.tabs(
 )
 
 with overall_tab:
-    st.subheader("SEC Overall Rankings")
+    paper.section("SEC Overall Rankings")
 
     overall = (
         rankings[
@@ -564,7 +565,7 @@ with overall_tab:
     st.dataframe(
         overall,
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
 
     chart = (
@@ -580,7 +581,7 @@ with overall_tab:
     st.bar_chart(chart)
 
 with offense_tab:
-    st.subheader("SEC Offensive Rankings")
+    paper.section("SEC Offensive Rankings")
     st.caption(
         "Composite uses EPA/play, pass EPA, rush EPA, success rate, "
         "turnover rate, and points/game. Pass rate and plays/game are "
@@ -590,7 +591,7 @@ with offense_tab:
     st.dataframe(
         offense_display_table(rankings),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
 
     offense_chart = (
@@ -603,7 +604,7 @@ with offense_tab:
     st.bar_chart(offense_chart)
 
 with defense_tab:
-    st.subheader("SEC Defensive Rankings")
+    paper.section("SEC Defensive Rankings")
     st.caption(
         "Lower EPA allowed, success allowed, and points allowed are better; "
         "higher sack and turnover-forced rates are better."
@@ -612,7 +613,7 @@ with defense_tab:
     st.dataframe(
         defense_display_table(rankings),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
 
     defense_chart = (
@@ -661,7 +662,7 @@ with detail_tab:
                 OFFENSE_QUALITY,
             ),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
 
         st.markdown("#### Offensive style")
@@ -692,7 +693,7 @@ with detail_tab:
         st.dataframe(
             style,
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
 
     with right:
@@ -703,11 +704,11 @@ with detail_tab:
                 DEFENSE_QUALITY,
             ),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
 
 with method_tab:
-    st.subheader("How the rankings work")
+    paper.section("How the rankings work")
 
     st.markdown(
         """

@@ -11,7 +11,7 @@ def settings_box(league: str, last_possible_week: int) -> pickem.Rules:
     """Show this league's saved rules, let them be changed, and return them."""
     rules = pickem.load_rules(league)
     saved = st.session_state.pop(f"_pickem_saved_{league}", False)
-    st.info(f"**League rules:** {rules.describe()}")
+    st.markdown(f"**League rules:** {rules.describe()}")
     with st.expander("Pick'em settings", expanded=saved):
         if saved:
             st.success("Saved.")

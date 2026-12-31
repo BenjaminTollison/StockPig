@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
+import charts
 import college_report
+import paper
 import predictor_core_gpu as predictor
 import score_outcomes
 from cfb_data import load_schedule
@@ -84,21 +87,29 @@ def untrained_week(season: int, week: int, settings) -> None:
     """What can be shown before a model has been trained."""
     schedule = load_schedule_only(season)
     games = predictor.get_sec_week_games(schedule, season, week)
-    st.subheader(f"SEC games in Week {week}")
-    st.dataframe(
+    paper.section(f"SEC games in Week {week}")
+    paper.table(
         pd.DataFrame({
             "Away": games["away_team"], "Home": games["home_team"],
-            "Kickoff": games["start_date"].dt.tz_convert(None),
+            "Kickoff (UTC)": games["start_date"].dt.strftime("%a %b %-d %H:%M"),
             "Final": [
                 f"{int(a)}-{int(h)}" if pd.notna(a) and pd.notna(h) else "" for a, h in
                 zip(games["away_score"], games["home_score"])
             ],
         }),
-        hide_index=True, width="stretch",
+        "The schedule. Predictions appear here after training.",
     )
-    st.subheader(f"SEC ranking entering Week {week}")
+    paper.section(f"SEC ranking entering Week {week}")
     with st.spinner("Ranking the teams..."):
-        st.dataframe(rankings(season, week, settings), hide_index=True, width="stretch")
+        ranking = rankings(season, week, settings)
+    ranking_table(ranking)
+
+
+def ranking_table(ranking: pd.DataFrame) -> None:
+    paper.table(
+        ranking, "The 16 SEC teams by recent play. Scores are percentiles within the conference, averaged.",
+        **{name: ".1f" for name in ranking.columns if name.endswith("Score")},
+    )
 
 
 def _season_box(where, minimum: int) -> int:
@@ -112,13 +123,10 @@ def _season_box(where, minimum: int) -> int:
 # =============================================================================
 
 def score_page() -> None:
-    st.title("🏈 SEC Weekly Score Probability Model")
-    st.caption(
-        "Custom regression model trained on SportsDataverse CFB play-by-play features. "
-        "Score probabilities use every prediction error on chronologically held-out games."
-    )
+    head = paper.start("SEC Score Predictions")
     settings = training_box("college")
-    season = _season_box(st.sidebar, 2023)
+    left, right = st.columns(2)
+    season = _season_box(left, 2023)
     with st.spinner("Loading the season schedule..."):
         schedule = load_schedule_only(season)
     weeks = sorted(schedule["week"].dropna().astype(int).unique().tolist())
@@ -126,31 +134,15 @@ def score_page() -> None:
         st.error(f"No weeks were found for the {season} season.")
         st.stop()
     current = predictor.get_default_week(schedule, season)
-    week = int(st.sidebar.selectbox("Week", weeks, index=weeks.index(current) if current in weeks else 0))
+    week = int(right.selectbox("Week", weeks, index=weeks.index(current) if current in weeks else 0))
 
+    title = f"SEC Predictions for Week {week}, {season}"
+    head.write(title)
     made = college_week(season, week, settings)
     if made is None:
         untrained_week(season, week, settings)
         st.stop()
     bundle = made.bundle
-
-    st.subheader("Model validation")
-    columns = st.columns(4)
-    columns[0].metric("Validation MAE", f"{bundle.mae:.2f} pts")
-    columns[1].metric("Validation RMSE", f"{bundle.rmse:.2f} pts")
-    columns[2].metric("Validation R²", f"{bundle.r2:.3f}")
-    columns[3].metric("Historical feature rows", f"{made.record.rows:,}")
-    st.caption(
-        f"Validation used {bundle.validation_rows:,} scoring rows from the newest held-out "
-        f"historical games; the model was then refit on all {made.record.rows:,} rows. "
-        "Score probabilities use only the held-out residuals, not training errors."
-    )
-    with st.expander("Feature importance"):
-        st.dataframe(made.importance, hide_index=True, width="stretch")
-    with st.expander("Validation predictions"):
-        st.dataframe(
-            bundle.validation_results.round({"predicted_points": 1, "residual": 1}), hide_index=True, width="stretch"
-        )
 
     predictions = made.matchups
     if predictions.empty:
@@ -159,36 +151,63 @@ def score_page() -> None:
     home_win, away_win, _ = score_outcomes.game_probabilities_batch(*score_outcomes.games_outcomes(
         predictions["expected_home_score"], predictions["expected_away_score"], bundle
     ))
-    st.subheader(f"SEC Week {week} predictions")
-    st.dataframe(
+    chances = np.maximum(home_win, away_win)
+    surest = int(np.argmax(chances))
+    first = predictions.iloc[surest]
+    winner, loser = (
+        (first["home_team"], first["away_team"]) if home_win[surest] >= away_win[surest]
+        else (first["away_team"], first["home_team"])
+    )
+    head.write(title, (
+        f"We predict {len(predictions)} games with SEC teams using a random forest trained on {made.record.rows:,} team "
+        f"scores, all from before Week {week}. The surest winner is {winner} over {loser} "
+        f"({paper.percent(chances.max())}). {accuracy_line(bundle)}"
+    ))
+
+    paper.section("Predicted scores")
+    paper.table(
         pd.DataFrame([
             {
                 "Away": game.away_team,
                 "Home": game.home_team,
-                "Away expected": round(float(game.expected_away_score), 1),
-                "Home expected": round(float(game.expected_home_score), 1),
-                "Away win %": round(100 * float(away_win[index]), 1),
-                "Home win %": round(100 * float(home_win[index]), 1),
-                "Completed": bool(game.completed),
-                "Actual": (
+                "Away points": float(game.expected_away_score),
+                "Home points": float(game.expected_home_score),
+                "Away wins": paper.percent(away_win[index], 1),
+                "Home wins": paper.percent(home_win[index], 1),
+                "Final": (
                     f"{int(game.away_score)}-{int(game.home_score)}"
                     if bool(game.completed) and pd.notna(game.away_score) and pd.notna(game.home_score) else ""
                 ),
             }
             for index, game in enumerate(predictions.itertuples(index=False))
         ]),
-        hide_index=True, width="stretch",
+        f"Expected scores and win chances for Week {week}.", **{"Away points": ".1f", "Home points": ".1f"},
     )
 
+    paper.section("One game in detail")
     labels = {int(row.game_id): f"{row.away_team} @ {row.home_team}" for row in predictions.itertuples(index=False)}
-    chosen = st.selectbox("Select matchup", list(labels), format_func=labels.get)
+    chosen = st.selectbox("Game", list(labels), format_func=labels.get)
     _matchup(predictions[predictions["game_id"] == chosen].iloc[0], bundle)
-    st.caption(
-        "These are model probabilities, not sportsbook odds. The regression learns expected points "
-        "from historical team/opponent features, and the displayed score probabilities come from "
-        "out-of-sample historical prediction errors."
+
+    paper.section("Accuracy")
+    paper.table(
+        pd.DataFrame([{
+            "MAE": bundle.mae, "RMSE": bundle.rmse, "R²": bundle.r2,
+            "Held-out scores": bundle.validation_rows, "Trained on": made.record.rows,
+        }]),
+        "Errors in points on the newest historical games, held out of training. The model was then refitted on every row.",
+        **{"MAE": ".2f", "RMSE": ".2f", "R²": ".3f", "Trained on": ","},
     )
-    st.caption(score_outcomes.precision_note(bundle.paired_residuals, bundle.all_residuals))
+    paper.figure(charts.errors(bundle.all_residuals), "Held-out errors, in three-point bands.")
+    paper.table(made.importance.replace({"Feature": predictor.FEATURE_LABELS}), "What the forest splits on. Importances add up to 1.", Importance=".3f")
+    with st.expander("Every held-out prediction"):
+        st.dataframe(
+            bundle.validation_results.round({"predicted_points": 1, "residual": 1}), hide_index=True, width="stretch"
+        )
+    st.caption(
+        "These are model probabilities, not sportsbook odds. "
+        + score_outcomes.precision_note(bundle.paired_residuals, bundle.all_residuals)
+    )
 
 
 def _matchup(game: pd.Series, bundle) -> None:
@@ -200,48 +219,43 @@ def _matchup(game: pd.Series, bundle) -> None:
         (game["away_team"], game["expected_away_score"], away_win, away_scores),
         (game["home_team"], game["expected_home_score"], home_win, home_scores),
     )
-    st.header(f'{game["away_team"]} @ {game["home_team"]}')
-    columns = st.columns(4)
-    for place, (team, expected, win, _) in enumerate(sides):
-        columns[place].metric(f"{team} expected score", f"{expected:.1f}")
-        columns[place + 2].metric(f"{team} win", f"{100 * win:.1f}%")
+    for column, (team, expected, win, scores) in zip(st.columns(2), sides):
+        column.metric(team, f"{expected:.1f} points")
+        column.markdown(
+            f"Wins **{paper.percent(win, 1)}** of the time. Scores {score_outcomes.score_percentile(scores, 10):.0f} to "
+            f"{score_outcomes.score_percentile(scores, 90):.0f} in 80% of outcomes."
+        )
     if tie > 0:
-        st.caption(f"Regulation-score ties: {100 * tie:.1f}%")
-
-    for column, (team, _, _, scores) in zip(st.columns(2), sides):
-        column.subheader(team)
-        column.bar_chart(score_outcomes.score_distribution(scores), x="Score", y="Probability")
-        column.write(
-            f"80% range: {score_outcomes.score_percentile(scores, 10):.0f}–"
-            f"{score_outcomes.score_percentile(scores, 90):.0f}"
-        )
-
-    st.subheader("Most likely exact team scores")
-    for column, (_, _, _, scores) in zip(st.columns(2), sides):
-        top = score_outcomes.score_distribution(scores).sort_values("Probability", ascending=False).head(12)
-        column.dataframe(
-            top.assign(Probability=(100 * top["Probability"]).round(2)), hide_index=True, width="stretch"
-        )
-
-    st.subheader("Most likely exact final scores")
-    st.caption("Finals with the same probability are listed by score.")
-    finals = score_outcomes.likely_final_scores(home_scores, away_scores)
-    finals["Probability"] = (100 * finals["Probability"]).round(3)
-    st.dataframe(
-        finals.rename(columns={
-            "Away": f'{game["away_team"]} score', "Home": f'{game["home_team"]} score', "Probability": "Probability %",
-        }),
-        hide_index=True, width="stretch",
+        st.caption(f"The score is level after regulation {100 * tie:.1f}% of the time.")
+    paper.figure(
+        charts.team_scores([(team, scores) for team, _, _, scores in sides]),
+        "How often each team lands in each three-point band. Each held-out error is applied to this game once.",
     )
-    with st.expander("Features used for this matchup"):
-        st.dataframe(
-            pd.DataFrame({
-                "Feature": predictor.FEATURE_COLUMNS,
-                game["away_team"]: [game["away_features"][f] for f in predictor.FEATURE_COLUMNS],
-                game["home_team"]: [game["home_features"][f] for f in predictor.FEATURE_COLUMNS],
-            }),
-            hide_index=True, width="stretch",
-        )
+
+    finals = score_outcomes.likely_final_scores(home_scores, away_scores)
+    paper.table(
+        finals.rename(columns={"Away": game["away_team"], "Home": game["home_team"]}),
+        "The likeliest exact final scores. Finals with the same probability are listed by score.", Probability=".1%",
+    )
+    tops = [score_outcomes.score_distribution(scores).sort_values("Probability", ascending=False).head(12)
+            for _, _, _, scores in sides]
+    paper.table(
+        pd.DataFrame({
+            name: list(values) + [None] * (12 - len(values))
+            for (team, *_), top in zip(sides, tops)
+            for name, values in ((team, top["Score"].astype(str)), (f"{team} chance", top["Probability"].map("{:.1%}".format)))
+        }).dropna(how="all"),
+        "Each team's likeliest exact scores, whatever the other team scores.",
+    )
+    paper.table(
+        pd.DataFrame({
+            "Input": [predictor.FEATURE_LABELS[f] for f in predictor.FEATURE_COLUMNS],
+            game["away_team"]: [float(game["away_features"][f]) for f in predictor.FEATURE_COLUMNS],
+            game["home_team"]: [float(game["home_features"][f]) for f in predictor.FEATURE_COLUMNS],
+        }),
+        "What the model knows about each side: its own offence and its opponent's defence.",
+        **{game["away_team"]: ".3f", game["home_team"]: ".3f"},
+    )
 
 
 # =============================================================================
@@ -249,11 +263,7 @@ def _matchup(game: pd.Series, bundle) -> None:
 # =============================================================================
 
 def pickem_page() -> None:
-    st.title("🏆 SEC Fantasy Pick'em Optimizer")
-    st.caption(
-        "Choose the sequence of SEC teams that maximizes the model-estimated "
-        "probability of surviving the remaining regular season."
-    )
+    head = paper.start("SEC Pick'em Plan")
     rules = settings_box("college", 16)
     settings = training_box("college")
     season = _season_box(st, 2024)
@@ -266,7 +276,7 @@ def pickem_page() -> None:
     current = min(max(int(current), rules.first_week), rules.last_week)
     week = int(st.selectbox(
         "Plan beginning with", [w for w in rules.weeks if w >= current],
-        format_func=lambda w: f"Week {w}" + (" — TWO PICKS" if w in rules.double_weeks else ""),
+        format_func=lambda w: f"Week {w}" + (" (two picks)" if w in rules.double_weeks else ""),
     ))
 
     used_names = []
@@ -300,6 +310,8 @@ def pickem_page() -> None:
         )
         st.stop()
 
+    title = f"SEC Pick'em Plan from Week {week}, {season}"
+    head.write(title)
     made = college_week(season, week, settings)
     if made is None:
         untrained_week(season, week, settings)
@@ -318,42 +330,25 @@ def pickem_page() -> None:
         st.error(str(error))
         st.stop()
 
-    st.divider()
-    st.subheader("Optimal remaining pick plan")
-    columns = st.columns(4)
-    columns[0].metric("Estimated survival", f"{100 * survival:.2f}%")
-    columns[1].metric("Validation MAE", f"{made.bundle.mae:.2f} pts")
-    columns[2].metric("Validation RMSE", f"{made.bundle.rmse:.2f} pts")
-    columns[3].metric("Training rows", f"{made.record.rows:,}")
-    st.dataframe(recommendation_table(plan, probabilities), hide_index=True, width="stretch")
-    st.caption(
-        "The optimizer maximizes the product of the selected team win "
-        "probabilities across the remaining season. On two-pick weeks, both "
-        "teams must win, so that week's survival probability is the product "
-        "of the two modeled win probabilities."
-    )
+    table = recommendation_table(plan, probabilities)
+    head.write(title, (
+        f"For Week {week} we recommend {table['Recommended Pick(s)'].iloc[0]}. The best remaining plan survives through "
+        f"Week {rules.last_week} with probability {paper.percent(survival, 1)}. {accuracy_line(made.bundle)}"
+    ))
+    paper.section("Recommended plan")
+    plan_table(table, "The plan with the highest chance of surviving every remaining week. In a week with two picks, both must win.")
+    paper.section("Win chances")
     with st.expander("All modeled SEC win probabilities by week"):
         show_probabilities(probabilities)
-    with st.expander("Why this is not a greedy picker"):
-        st.markdown(
-            r"""
-The page does **not** simply take the largest favorite every week.
-
-Using a team this week removes it from every later week. The optimizer therefore
-searches the remaining season jointly and may save a very strong team for a
-future week where the alternatives are much worse.
-
-If the selected weekly probabilities are $p_1, p_2, \ldots, p_n$, the
-estimated probability of surviving the whole plan is:
-
-$$P(\text{survive}) = \prod_{i=1}^{n} p_i$$
-
-The optimizer works with logarithms for numerical stability, which is
-mathematically equivalent:
-
-$$\max \sum_{i=1}^{n} \log(p_i)$$
-            """
-        )
+    paper.section("Method")
+    st.markdown(
+        r"""
+The plan does not simply take the largest favourite every week. Using a team now removes it from
+every later week, so all remaining weeks are searched together, and a strong team may be saved for
+a week with worse alternatives. If the chosen win chances are $p_1, p_2, \ldots, p_n$, the plan maximises
+        """
+    )
+    st.latex(r"P(\text{survive}) = \prod_{i=1}^{n} p_i, \qquad \text{found as}\quad \max \sum_{i=1}^{n} \log p_i")
     st.warning(
         "The season-survival calculation treats outcomes in different games "
         "as independent. The model captures prediction-error "
@@ -363,6 +358,17 @@ $$\max \sum_{i=1}^{n} \log(p_i)$$
     )
 
 
+def accuracy_line(bundle) -> str:
+    return (
+        f"In {bundle.validation_rows:,} held-out team scores, the prediction was off by {bundle.mae:.2f} points on "
+        f"average (RMSE {bundle.rmse:.2f})."
+    )
+
+
+def plan_table(table: pd.DataFrame, caption: str) -> None:
+    paper.table(paper.percents(table), caption)
+
+
 def show_probabilities(probabilities: pd.DataFrame) -> None:
     st.dataframe(
         pd.DataFrame({
@@ -370,7 +376,8 @@ def show_probabilities(probabilities: pd.DataFrame) -> None:
             "Team": probabilities["team"],
             "Opponent": probabilities["opponent"],
             "Location": probabilities["location"],
-            "Win %": (100 * probabilities["win_probability"]).round(1),
+            # Kept as numbers so the column sorts; capped because no chance here is certain.
+            "Win %": (100 * probabilities["win_probability"]).clip(0.1, 99.9).round(1),
             "Expected Score": probabilities["expected_points"].round(1),
             "Opponent Expected": probabilities["opponent_expected_points"].round(1),
         }),

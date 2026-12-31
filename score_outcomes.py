@@ -152,3 +152,11 @@ def precision_note(paired_residuals, all_residuals) -> str:
         f"{margin:.0f} points either way from the small sample alone, and a "
         "100% means it never lost in that sample, not that it can't."
     )
+
+
+def percent(chance: float, digits: int = 0) -> str:
+    """Never "0%" or "100%": a sample of past games can't show that something is certain."""
+    text, edge = f"{chance:.{digits}%}", 0.1 ** digits
+    if text == f"{0:.{digits}%}":
+        return f"under {edge:.{digits}f}%"
+    return f"over {100 - edge:.{digits}f}%" if text == f"{1:.{digits}%}" else text

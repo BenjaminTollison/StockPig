@@ -1,11 +1,15 @@
 import streamlit as st
-st.image(
-    "assets/StockPig-logo.png",
-    width=150,
-)
-st.title("StockPig")
-st.subheader("Stock is a reference to Stockfish the chess bot")
-st.subheader("Pig is a reference to pigskin")
+
+import paper
+
+st.set_page_config(layout="wide")
+_, middle, _ = st.columns([2, 1, 2])
+middle.image("assets/StockPig-logo.png", width=150)
+paper.start("How StockPig Works").write("How StockPig Works", (
+    "StockPig predicts football scores from play-by-play data and plans pick'em seasons with them. Its name joins "
+    "Stockfish, the chess engine, and the pigskin. This page sets out the mathematics behind the college pages; the "
+    "NFL pages explain their own model."
+))
 
 st.markdown("""
 StockPig uses college-football play-by-play data for two main jobs:
@@ -22,7 +26,7 @@ st.info(
     "but it cannot use Week 6 or later games."
 )
 
-st.header("1. Expected Points Added (EPA)")
+paper.section("Expected Points Added (EPA)")
 
 st.markdown("""
 Expected Points estimates how many points an offense is expected to score from
@@ -36,7 +40,7 @@ Positive EPA is good for the offense. Because defensive EPA is still measured
 from the offense's perspective, **lower EPA allowed is better for the defense**.
 """)
 
-st.header("2. Offensive Features")
+paper.section("Offensive Features")
 
 with st.expander("EPA / Play", expanded=True):
     st.latex(
@@ -89,7 +93,7 @@ with st.expander("Plays / Game"):
     )
     st.caption("Displayed as pace; it is not part of the offensive composite score.")
 
-st.header("3. Defensive Features")
+paper.section("Defensive Features")
 
 with st.expander("EPA Allowed / Play", expanded=True):
     st.latex(
@@ -138,7 +142,7 @@ with st.expander("Points Allowed / Game"):
     )
     st.caption("Lower is better.")
 
-st.header("4. Building a Score Prediction")
+paper.section("Building a Score Prediction")
 
 st.markdown("""
 Each team's score prediction uses **16 inputs**:
@@ -174,7 +178,7 @@ st.latex(
     r"f(\text{Team Offense},\text{Opponent Defense},\text{Home/Away})"
 )
 
-st.header("5. Random Forest Regression")
+paper.section("Random Forest Regression")
 
 st.markdown("""
 The function above is learned with a **Random Forest Regressor**. Each decision
@@ -189,7 +193,7 @@ st.markdown("""
 where $T$ is the number of trees and each tree contributes one score prediction.
 """)
 
-st.header("6. Model Validation")
+paper.section("Model Validation")
 
 mae_tab, rmse_tab, r2_tab = st.tabs(["MAE", "RMSE", "R²"])
 
@@ -211,7 +215,7 @@ with r2_tab:
     )
     st.write("Measures how much of the variation in scoring is explained by the model.")
 
-st.header("7. From Predicted Scores to Probabilities")
+paper.section("From Predicted Scores to Probabilities")
 
 st.markdown("""
 The model first produces one expected score. To represent uncertainty, StockPig
@@ -244,7 +248,7 @@ st.latex(
     r"\frac{\#(\text{Outcomes with score }s)}{\text{Held-out Games}}"
 )
 
-st.header("8. SEC Ranking Math")
+paper.section("SEC Ranking Math")
 
 st.markdown("""
 The SEC rankings do **not** use the Random Forest. Each feature is converted to
@@ -258,7 +262,7 @@ st.latex(
     r"\text{Feature Score} = 100 \times \text{SEC Percentile Rank}"
 )
 
-st.subheader("Offense Score")
+paper.subsection("Offense Score")
 
 st.latex(
     r"\text{Offense Score} = "
@@ -278,7 +282,7 @@ Included offensive quality metrics:
 Pass rate and plays/game are displayed but do not affect the composite.
 """)
 
-st.subheader("Defense Score")
+paper.subsection("Defense Score")
 
 st.latex(
     r"\text{Defense Score} = "
@@ -297,7 +301,7 @@ Included defensive metrics:
 7. Points allowed / game — lower is better
 """)
 
-st.subheader("Overall SEC Score")
+paper.subsection("Overall SEC Score")
 
 st.latex(
     r"\text{Overall Score} = "
@@ -309,7 +313,7 @@ The 16 SEC teams are sorted by Overall Score. This is a **relative conference
 ranking**, not an absolute football rating.
 """)
 
-st.header("9. Preventing Data Leakage")
+paper.section("Preventing Data Leakage")
 
 st.markdown("""
 If the app is evaluating teams entering Week 6, only earlier information may be
@@ -328,8 +332,6 @@ Weeks 7+
 st.markdown("""
 This rule applies to both the score predictor and the SEC rankings.
 """)
-
-st.divider()
 
 st.caption(
     "StockPig's outputs are probabilistic analytical estimates. A predicted "
