@@ -1,14 +1,15 @@
 package io.github.benjamintollison.stockpig;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -17,37 +18,32 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedDispatcher;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-import org.json.JSONTokener;
-
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Collections;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
-/** Shows the page in assets/ and fetches its data file while the app is open. */
+/** Shows the page in assets/, and fetches published files for it while the app is open. */
 public class MainActivity extends Activity {
     /** Never fetched: it gives the page a stable origin, so its saved choices persist. */
     private static final String HOST = "stockpig.invalid";
-    private static final long LOOK_MS = 30_000;
 
-    private final ExecutorService network = Executors.newSingleThreadExecutor();
-    private final Handler clock = new Handler(Looper.getMainLooper());
-    private final Runnable look = this::lookForData;
-    private DataFile data;
+    private Appearance appearance;
+    private Remote remote;
     private WebView web;
-    private boolean ready;
-    private boolean checking;
-    private boolean onScreen;
+    private volatile boolean onScreen;
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        appearance = new Appearance(this);
+        appearance.beforeStart();
+    }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        data = new DataFile(this);
+        remote = new Remote(this);
         web = new WebView(this);
-        web.setBackgroundColor(getColor(R.color.paper));
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
@@ -56,7 +52,6 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(), "Phone");
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(getColor(R.color.paper));
         root.addView(web);
         if (Build.VERSION.SDK_INT >= 30) {
             // Recent Android draws apps behind the system bars; keep clear of them.
@@ -69,11 +64,25 @@ public class MainActivity extends Activity {
             });
         }
         setContentView(root);
+        appearance.paint(web);
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
         web.loadUrl("https://" + HOST + "/index.html");
+    }
+
+    /** The phone switched between light and dark, or the person chose another appearance. */
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        repaint();
+    }
+
+    private void repaint() {
+        if (web == null) return;
+        appearance.paint(web);
+        web.evaluateJavascript("window.themed && themed()", null);
     }
 
     /** Android 12 and older; newer versions use the callback registered in onCreate. */
@@ -94,105 +103,57 @@ public class MainActivity extends Activity {
         super.onResume();
         web.onResume();
         onScreen = true;
-        if (ready) web.evaluateJavascript("resumed()", null);
-        lookForData();
+        web.evaluateJavascript("window.resumed && resumed()", null);
     }
 
     /** Nothing is checked while the app isn't on screen. */
     @Override
     protected void onPause() {
         onScreen = false;
-        clock.removeCallbacks(look);
         web.onPause();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
-        clock.removeCallbacks(look);
-        network.shutdownNow();
         ((FrameLayout) web.getParent()).removeView(web);
         web.destroy();
         web = null;
         super.onDestroy();
     }
 
-    private void lookForData() {
-        clock.removeCallbacks(look);
-        // The page can finish loading after the app has been left.
-        if (!onScreen) return;
-        clock.postDelayed(look, LOOK_MS);
-        if (!ready || checking || BuildConfig.DATA_URL.isEmpty() || !data.due()) return;
-        checking = true;
-        network.execute(() -> {
-            DataFile.Answer answer = null;
-            String problem = null;
-            try {
-                answer = data.check();
-            } catch (IOException e) {
-                problem = e instanceof java.net.UnknownHostException ? "no connection" : e.getMessage();
-            }
-            DataFile.Answer found = answer;
-            String said = problem;
-            runOnUiThread(() -> {
-                checking = false;
-                if (web != null) receive(found, said);
-            });
-        });
-    }
-
-    /** The page checks a new file and answers with the text to keep, or null to refuse it. */
-    private void receive(DataFile.Answer answer, String problem) {
-        if (answer == null || answer.text == null) {
-            tellStatus(problem);
-            return;
-        }
-        web.evaluateJavascript("accept(" + JSONObject.quote(answer.text) + ")", reply -> {
-            String said = null;
-            try {
-                Object keep = new JSONTokener(reply == null ? "null" : reply).nextValue();
-                if (keep instanceof String) data.keep((String) keep, answer.etag);
-                else said = "the new data file couldn't be used";
-            } catch (JSONException | IOException e) {
-                said = e.getMessage();
-            }
-            if (web != null) tellStatus(said);
-        });
-    }
-
-    private void tellStatus(String problem) {
-        web.evaluateJavascript("checked(" + data.lastChecked() + ","
-                + (problem == null ? "null" : JSONObject.quote(problem)) + ")", null);
-    }
-
     private final class Bridge {
         @JavascriptInterface
-        public String savedData() {
-            return data.read();
+        public boolean dark() {
+            return appearance.dark();
+        }
+
+        /** "phone", "light" or "dark". */
+        @JavascriptInterface
+        public String appearance() {
+            return appearance.chosen();
         }
 
         @JavascriptInterface
-        public String starterData() {
-            return data.readStarter();
-        }
-
-        @JavascriptInterface
-        public boolean canUpdate() {
-            return !BuildConfig.DATA_URL.isEmpty();
-        }
-
-        @JavascriptInterface
-        public void pageReady() {
+        public void setAppearance(String wanted) {
             runOnUiThread(() -> {
-                if (web == null) return;
-                ready = true;
-                if (data.lastChecked() > 0) tellStatus(null);
-                lookForData();
+                appearance.choose(wanted);
+                repaint();
+            });
+        }
+
+        /** The screen stays on during training, which stops when the phone sleeps. */
+        @JavascriptInterface
+        public void busy(boolean training) {
+            runOnUiThread(() -> {
+                int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+                if (training) getWindow().addFlags(flag);
+                else getWindow().clearFlags(flag);
             });
         }
     }
 
-    /** Serves the page's files from the app and nothing else. */
+    /** Serves the page's files from the app, the published files through Remote, and nothing else. */
     private final class Assets extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -212,6 +173,11 @@ public class MainActivity extends Activity {
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri address = request.getUrl();
             String path = address.getPath();
+            if (HOST.equals(address.getHost()) && path != null && path.startsWith("/remote/")) {
+                Remote.Answer found = remote.answer(address, onScreen);
+                return new WebResourceResponse(found.type, "utf-8", found.code, found.code == 200 ? "OK" : "Refused",
+                        Collections.singletonMap("Cache-Control", "no-store"), found.body);
+            }
             if (HOST.equals(address.getHost()) && path != null && path.length() > 1) {
                 try {
                     return new WebResourceResponse(type(path), "utf-8", getAssets().open(path.substring(1)));
@@ -226,6 +192,7 @@ public class MainActivity extends Activity {
         private String type(String path) {
             if (path.endsWith(".html")) return "text/html";
             if (path.endsWith(".js")) return "text/javascript";
+            if (path.endsWith(".json")) return "application/json";
             if (path.endsWith(".css")) return "text/css";
             if (path.endsWith(".woff2")) return "font/woff2";
             if (path.endsWith(".wasm")) return "application/wasm";

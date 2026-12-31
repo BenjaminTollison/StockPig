@@ -10,13 +10,20 @@ import charts
 import college_report
 import paper
 import predictor_core_gpu as predictor
+import rankings as ranking_maths
 import score_outcomes
 from cfb_data import load_schedule
 from data_watch import data_line, data_version, first_seen
 from pickem import optimize_plan, recommendation_table
 from pickem_settings import settings_box
-from survival_plan import SEC_TEAMS, TEAM_NAME_TO_ID, build_sec_rankings, win_probability_table
-from training_box import model_panel, show_changes, training_box
+from survival_plan import SEC_TEAMS, TEAM_NAME_TO_ID, win_probability_table
+from training_box import model_panel, show_changes, training_box, week_progress
+
+
+RANKING_CAPTION = (
+    "The 16 SEC teams in the model's order: average predicted points scored and allowed against each of the others, "
+    "at home and away. “Would beat” counts the opponents it is predicted to outscore."
+)
 
 
 def load_schedule_only(season: int) -> pd.DataFrame:
@@ -39,11 +46,6 @@ def _report(season: int, week: int, settings, first: int, version, _record, mode
     return college_report.make(_data(first, season, version), season, week, settings, _record)
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
-def _rankings(season: int, week: int, lookback: int, first: int, version) -> pd.DataFrame:
-    return build_sec_rankings(_data(first, season, version).context, season, week, lookback)
-
-
 def college_week(season: int, week: int, settings) -> college_report.CollegeWeek | None:
     """This week from the last trained model, or None if it hasn't been trained."""
     first = college_report.first_season(settings, season)
@@ -52,7 +54,9 @@ def college_week(season: int, week: int, settings) -> college_report.CollegeWeek
 
     def train(previous, progress):
         progress(2, "Loading games and plays...")
-        college_report.train(_data(first, season, version), season, week, settings, previous, progress)
+        data = _data(first, season, version)
+        progress(5, "Growing the forest...")
+        college_report.train(data, season, week, settings, previous, week_progress(progress))
 
     record = model_panel("college", season, week, f"Week {week}", settings, load_schedule_only(season), train)
     made = None
@@ -77,10 +81,19 @@ def season_data(season: int) -> predictor.CollegeData:
     return data
 
 
-def rankings(season: int, week: int, settings) -> pd.DataFrame:
-    """Needs no training, so it always uses the newest data and the current settings."""
-    first = college_report.first_season(settings, season)
-    return _rankings(season, week, settings.lookback_games, first, data_version("college", predictor.college_seasons(first, season)))
+@st.cache_data(show_spinner="Predicting every pairing...", max_entries=20)
+def _ranked(season: int, week: int, first: int, version, _record, model: str) -> ranking_maths.Ranked:
+    return college_report.rank(_data(first, season, version), season, week, _record)
+
+
+def sec_ranked(season: int, week: int, record) -> ranking_maths.Ranked:
+    """The SEC teams in the trained model's order, from the newest data."""
+    first = college_report.first_season(record.settings_of("college"), season)
+    seasons = tuple(predictor.college_seasons(first, season))
+    version = data_version("college", seasons)
+    ranked = _ranked(season, week, first, version, record, record.name)
+    data_line("college", seasons, first_seen(version, data_version("college", seasons)))
+    return ranked
 
 
 def untrained_week(season: int, week: int, settings) -> None:
@@ -99,17 +112,10 @@ def untrained_week(season: int, week: int, settings) -> None:
         }),
         "The schedule. Predictions appear here after training.",
     )
-    paper.section(f"SEC ranking entering Week {week}")
-    with st.spinner("Ranking the teams..."):
-        ranking = rankings(season, week, settings)
-    ranking_table(ranking)
 
 
 def ranking_table(ranking: pd.DataFrame) -> None:
-    paper.table(
-        ranking, "The 16 SEC teams by recent play. Scores are percentiles within the conference, averaged.",
-        **{name: ".1f" for name in ranking.columns if name.endswith("Score")},
-    )
+    paper.table(ranking, RANKING_CAPTION, **{"Points scored": ".1f", "Points allowed": ".1f"})
 
 
 def _season_box(where, minimum: int) -> int:
@@ -193,9 +199,10 @@ def score_page() -> None:
     paper.table(
         pd.DataFrame([{
             "MAE": bundle.mae, "RMSE": bundle.rmse, "R²": bundle.r2,
-            "Held-out scores": bundle.validation_rows, "Trained on": made.record.rows,
+            "Tested scores": len(bundle.validation_results), "Trained on": made.record.rows,
         }]),
-        "Errors in points on the newest historical games, held out of training. The model was then refitted on every row.",
+        "Errors in points on past games. The forest was grown again before every week, so it had never seen the scores it "
+        "was tested on. This week's predictions come from one forest that learned from every row.",
         **{"MAE": ".2f", "RMSE": ".2f", "R²": ".3f", "Trained on": ","},
     )
     paper.figure(charts.errors(bundle.all_residuals), "Held-out errors, in three-point bands.")
@@ -360,7 +367,7 @@ a week with worse alternatives. If the chosen win chances are $p_1, p_2, \ldots,
 
 def accuracy_line(bundle) -> str:
     return (
-        f"In {bundle.validation_rows:,} held-out team scores, the prediction was off by {bundle.mae:.2f} points on "
+        f"In {len(bundle.validation_results):,} held-out team scores, the prediction was off by {bundle.mae:.2f} points on "
         f"average (RMSE {bundle.rmse:.2f})."
     )
 

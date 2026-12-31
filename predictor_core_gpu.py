@@ -2,7 +2,7 @@
 
 Generated from predictor_model.py so other Streamlit pages can reuse the same
 SportsDataverse normalization, leakage-safe feature engineering, Random Forest
-training, validation residuals, and exact score outcomes without executing
+training, week-by-week testing, and exact score outcomes without executing
 the predictor page UI.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import os
 from typing import Iterable
 
 import numpy as np
@@ -18,7 +19,8 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 from cfb_data import load_pbp, load_schedule
-from team_stats import FeatureContext, get_team_defense, get_team_offense, make_feature_context
+import held_out
+from team_stats import FeatureContext, get_team_defense, get_team_offense, join_contexts, make_feature_context
 import stat_processing
 
 
@@ -26,11 +28,20 @@ import stat_processing
 # Configuration
 # =============================================================================
 
-DEFAULT_SEASON = datetime.now(timezone.utc).year
+
+
+def season_of(day: datetime) -> int:
+    """A season runs into January. From July on, the next one is the one to look at."""
+    return day.year if day.month >= 7 else day.year - 1
+
+
+DEFAULT_SEASON = season_of(datetime.now(timezone.utc))
 TRAIN_START_SEASON = 2024
 LOOKBACK_GAMES = 8
-VALIDATION_FRACTION = 0.20
-RANDOM_SEED = 42
+TREES, MIN_LEAF, MAX_FEATURES, RANDOM_SEED = 700, 4, 0.80, 42
+# A past week is only tested when the forest has this many earlier games to learn from.
+EARLIER_GAMES = 40
+THREADS = min(4, os.cpu_count() or 1)
 
 # Current SEC membership. Numeric ids are ESPN team ids.
 # These are used as a fallback when a schedule loader does not expose conference
@@ -571,8 +582,12 @@ def load_college_data(first_training_season: int, target_season: int, check: boo
     """Also loads the season before the first, so its early weeks have games to look back on."""
     seasons = college_seasons(first_training_season, target_season)
     schedule = load_schedule(seasons, normalize_schedule, check)
-    pbp = load_pbp(seasons, schedule, normalize_pbp_for_stats, check)
-    return CollegeData(make_feature_context(pbp), schedule, frozenset(pbp["game_id"].unique().tolist()))
+    contexts, games = [], set()
+    for pbp in load_pbp(seasons, schedule, normalize_pbp_for_stats, check):
+        contexts.append(make_feature_context(pbp))
+        games.update(pbp["game_id"].unique().tolist())
+        del pbp  # before the next season is read
+    return CollegeData(join_contexts(contexts), schedule, frozenset(games))
 
 
 def build_feature_row(
@@ -801,149 +816,68 @@ def build_historical_training_rows(
 @dataclass
 class ModelBundle:
     model: RandomForestRegressor
+    # Every tested team score, with the forest's prediction and the plain average before that week.
     validation_results: pd.DataFrame
     paired_residuals: pd.DataFrame
     all_residuals: np.ndarray
     mae: float
     rmse: float
     r2: float
-    train_rows: int
-    validation_rows: int
 
 
-def train_and_validate_model(
-    training_rows: pd.DataFrame,
-    progress_callback=None,
-) -> ModelBundle:
-    """Chronological game-level split, validation, then refit on all history."""
+def grow_forest(x, y) -> RandomForestRegressor:
+    forest = RandomForestRegressor(
+        TREES, min_samples_leaf=MIN_LEAF, max_features=MAX_FEATURES, random_state=RANDOM_SEED, n_jobs=THREADS
+    ).fit(x, y)
+    # Threads add up the trees in any order, which changes the last digits from run to run.
+    forest.n_jobs = 1
+    return forest
 
-    def update_progress(value: int, message: str) -> None:
-        if progress_callback is not None:
-            progress_callback(value, message)
 
-    update_progress(5, "Preparing chronological train/validation split...")
+def train_and_validate_model(training_rows: pd.DataFrame, known: dict | None = None, progress=None) -> ModelBundle:
+    """Fit on all history, and again before every past week to see how far off it would have been.
 
-    unique_games = (
-        training_rows[["game_id", "season", "week", "start_date"]]
-        .drop_duplicates("game_id")
-        .sort_values(["season", "week", "start_date", "game_id"])
-    )
-
-    if len(unique_games) < 40:
+    ``training_rows`` are in date order. held_out.predict() explains ``known`` and ``progress``.
+    """
+    games = training_rows["game_id"].nunique()
+    if games < EARLIER_GAMES + 20:
         raise ValueError(
-            f"Only {len(unique_games)} historical games are available; "
-            "increase the training window before fitting the model."
+            f"Only {games} historical games are available; choose an earlier first season."
         )
+    x = training_rows[FEATURE_COLUMNS].astype(float)
+    y = training_rows["actual_points"].to_numpy(float)
+    model = grow_forest(x, y)
 
-    n_validation_games = max(20, int(round(len(unique_games) * VALIDATION_FRACTION)))
-    n_validation_games = min(n_validation_games, len(unique_games) - 20)
+    order = (training_rows["season"] * 100 + training_rows["week"]).to_numpy()
+    picked, weeks, average = [], [], []
+    for week in np.unique(order):
+        past, now = order < week, np.flatnonzero(order == week)
+        if training_rows.loc[past, "game_id"].nunique() >= EARLIER_GAMES:
+            picked.append(now)
+            average.append(np.full(len(now), y[past].mean()))
+            weeks.append((x.to_numpy()[past], y[past], x.to_numpy()[now]))
+    predicted = np.concatenate(held_out.predict(
+        weeks, (TREES, MIN_LEAF, MAX_FEATURES, RANDOM_SEED), grow_forest, {} if known is None else known, progress
+    ))
 
-    validation_game_ids = set(unique_games.tail(n_validation_games)["game_id"])
+    tested = training_rows.iloc[np.concatenate(picked)][[
+        "game_id", "season", "week", "team_id", "opponent_id", "team_name", "opponent_name", "is_home", "actual_points",
+    ]].reset_index(drop=True)
+    tested["predicted_points"] = predicted
+    tested["average_points"] = np.concatenate(average)
+    tested["residual"] = tested["actual_points"] - predicted
 
-    train_mask = ~training_rows["game_id"].isin(validation_game_ids)
-    validation_mask = training_rows["game_id"].isin(validation_game_ids)
-
-    train = training_rows[train_mask].copy()
-    validation = training_rows[validation_mask].copy()
-
-    X_train = train[FEATURE_COLUMNS].astype(float)
-    y_train = train["actual_points"].astype(float)
-    X_validation = validation[FEATURE_COLUMNS].astype(float)
-    y_validation = validation["actual_points"].astype(float)
-
-    update_progress(
-        20,
-        f"Training validation Random Forest on {len(train):,} scoring rows...",
-    )
-
-    validation_model = RandomForestRegressor(
-        n_estimators=500,
-        min_samples_leaf=4,
-        max_features=0.80,
-        random_state=RANDOM_SEED,
-        n_jobs=-1,
-    )
-    validation_model.fit(X_train, y_train)
-
-    update_progress(
-        55,
-        f"Validating on {len(validation):,} held-out scoring rows...",
-    )
-    validation_predictions = validation_model.predict(X_validation)
-
-    validation_results = validation[
-        [
-            "game_id",
-            "season",
-            "week",
-            "team_id",
-            "opponent_id",
-            "team_name",
-            "opponent_name",
-            "is_home",
-            "actual_points",
-        ]
-    ].copy()
-    validation_results["predicted_points"] = validation_predictions
-    validation_results["residual"] = (
-        validation_results["actual_points"] - validation_results["predicted_points"]
-    )
-
-    mae = float(mean_absolute_error(y_validation, validation_predictions))
-    rmse = float(np.sqrt(mean_squared_error(y_validation, validation_predictions)))
-    r2 = float(r2_score(y_validation, validation_predictions))
-
-    update_progress(
-        70,
-        f"Validation complete • MAE {mae:.2f} pts • RMSE {rmse:.2f} pts",
-    )
-
-    # Pair the home and away residual from the SAME held-out historical game.
-    paired = validation_results.pivot_table(
-        index="game_id",
-        columns="is_home",
-        values="residual",
-        aggfunc="first",
-    )
-    paired = paired.rename(columns={0.0: "away_residual", 1.0: "home_residual"})
-
-    if "home_residual" in paired.columns and "away_residual" in paired.columns:
-        paired = paired[["home_residual", "away_residual"]].dropna().reset_index()
-    else:
-        paired = pd.DataFrame(columns=["game_id", "home_residual", "away_residual"])
-
-    update_progress(78, "Building held-out residual distributions...")
-
-    # Refit the production model on EVERY historical row after validation.
-    update_progress(
-        82,
-        f"Training final production model on all {len(training_rows):,} scoring rows...",
-    )
-
-    final_model = RandomForestRegressor(
-        n_estimators=700,
-        min_samples_leaf=4,
-        max_features=0.80,
-        random_state=RANDOM_SEED,
-        n_jobs=-1,
-    )
-    final_model.fit(
-        training_rows[FEATURE_COLUMNS].astype(float),
-        training_rows["actual_points"].astype(float),
-    )
-
-    update_progress(100, "Model training and validation complete.")
-
+    # Both teams' errors in the same game belong together.
+    paired = tested.pivot(index="game_id", columns="is_home", values="residual").rename(
+        columns={0.0: "away_residual", 1.0: "home_residual"}
+    )[["home_residual", "away_residual"]].dropna().reset_index()
+    actual = tested["actual_points"]
     return ModelBundle(
-        model=final_model,
-        validation_results=validation_results,
-        paired_residuals=paired,
-        all_residuals=validation_results["residual"].to_numpy(dtype=float),
-        mae=mae,
-        rmse=rmse,
-        r2=r2,
-        train_rows=len(train),
-        validation_rows=len(validation),
+        model=model, validation_results=tested, paired_residuals=paired,
+        all_residuals=tested["residual"].to_numpy(dtype=float),
+        mae=float(mean_absolute_error(actual, predicted)),
+        rmse=float(np.sqrt(mean_squared_error(actual, predicted))),
+        r2=float(r2_score(actual, predicted)),
     )
 
 

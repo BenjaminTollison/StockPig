@@ -1,17 +1,22 @@
 "use strict";
-/* The phone app's page. It reads one weekly data file (phone_data.py), and Blood works out the
-   plans, win chances and score ranges here on the phone. Nothing is trained and nothing is sent. */
+/* The phone app's pages: for each league the week's predicted scores, the team rankings and a survival
+   report. The numbers come from model/brain.js, which trains only when Train is pressed. Blood works out the plans, win
+   chances and score ranges here. Nothing about the person leaves the phone. */
 
-const VERSION = 2;
 const LEAGUES = { nfl: "NFL", college: "College" };
 const SOURCES = {
   nfl: ["nflverse", "https://github.com/nflverse/nflverse-data"],
   college: ["SportsDataverse", "https://github.com/sportsdataverse/sportsdataverse-data"],
 };
+const CHECK_MS = 5 * 60_000, LONG_RUN = 15;
 const phone = window.Phone;
 const paper = document.getElementById("paper");
-let data = null, engine = null, league = "nfl", openGame = null, lastCheck = 0, trouble = null;
-const chosenWeek = {};
+const reports = { nfl: null, college: null };
+// What is going on in each league: loading, the last data check, a training run, a message.
+const state = { nfl: { loading: true }, college: { loading: true } };
+let engine = null, league = "nfl", view = "scores", openTeam = null;
+// Settings lie over the page the person was on, which keeps its place.
+let inSettings = false, leftAt = 0;
 
 // ---------------------------------------------------------------- small helpers
 
@@ -50,8 +55,8 @@ const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" 
 const day = (when, options) => new Intl.DateTimeFormat("en-US", options).format(when);
 
 function table(caption, heads, rows, options = {}) {
-  const cell = (tag, value, i) => h(tag + (options.words?.includes(i) || i === 0 ? "" : ".num"), null, value);
-  return h("figure", null,
+  const cell = (tag, value, i) => h(tag + (options.words?.includes(i) || (i === 0 && !options.numbers) ? "" : ".num"), null, value);
+  return h("figure" + (options.tight ? ".tight" : ""), null,
     caption && h("figcaption", null, h("b", null, `Table ${++table.count}. `), caption),
     h("div.scroll", null, h("table", null,
       h("thead", null, h("tr", null, heads.map((x, i) => cell("th", x, i)))),
@@ -91,7 +96,7 @@ function blood(name, request) {
 }
 
 const residuals = d => ({ paired: d.errors, all: d.all_errors || [] });
-// Worked out once per data file, and kept apart from it.
+// Worked out once per report, and kept apart from it.
 const remembered = new WeakMap();
 function memory(d) {
   if (!remembered.has(d)) remembered.set(d, { names: new Map(d.teams.map(t => [t.id, t.short])), outcomes: new Map() });
@@ -115,7 +120,7 @@ function makePlan(d, choice) {
     start_week: choice.from, goal_week: choice.goal, last_week: choice.rules.last_week,
     double_weeks: choice.rules.double_weeks, once_only: choice.rules.once_only,
     teams: d.teams.map(t => t.id), used: choice.rules.once_only ? choice.used : [],
-    games: d.games.filter(g => g.regular && !started(d, g) && g.week >= choice.from && g.week <= choice.rules.last_week)
+    games: d.games.filter(g => g.regular && !started(g) && g.week >= choice.from && g.week <= choice.rules.last_week)
       .map(g => ({
         week: g.week, game_id: g.game_id, home_id: g.home, away_id: g.away, home: nameOf(d, g.home), away: nameOf(d, g.away),
         neutral: g.neutral, expected_home: g.expected[0], expected_away: g.expected[1],
@@ -128,120 +133,87 @@ function makePlan(d, choice) {
   return plan;
 }
 
-// ---------------------------------------------------------------- data
+const started = g => g.final !== null || (g.kickoff !== null && Date.parse(g.kickoff) <= Date.now());
 
-const number = x => typeof x === "number" && Number.isFinite(x);
-const points = x => number(x) && Math.abs(x) < 1000;
-const text = x => typeof x === "string";
-const orNull = test => x => x === null || test(x);
-const pairOf = test => x => Array.isArray(x) && x.length === 2 && x.every(test);
-const all = test => x => Array.isArray(x) && x.every(test);
-const has = fields => x => x !== null && typeof x === "object" && Object.entries(fields).every(([name, test]) => test(x[name]));
-const optional = test => x => x === undefined || test(x);
-const values = test => x => x !== null && typeof x === "object" && Object.values(x).every(test);
-const instant = x => text(x) && !Number.isNaN(Date.parse(x));
+// ---------------------------------------------------------------- the model's worker
 
-/** Everything the page reads from a league. */
-const EITHER = {
-  season: Number.isInteger, week: Number.isInteger, replay: x => typeof x === "boolean", week_names: values(text),
-  last_plan_week: Number.isInteger,
-  rules: has({ first_week: Number.isInteger, last_week: Number.isInteger, once_only: x => typeof x === "boolean", double_weeks: all(Number.isInteger) }),
-  teams: x => all(has({ id: text, name: text, short: text }))(x) && x.length > 0,
-  games: all(has({
-    week: Number.isInteger, game_id: text, home: text, away: text, neutral: x => typeof x === "boolean", regular: x => typeof x === "boolean",
-    kickoff: orNull(instant), expected: pairOf(points), line: orNull(pairOf(orNull(number))), final: orNull(pairOf(number)),
-  })),
-  errors: all(pairOf(points)), all_errors: optional(all(points)), others: optional(values(text)),
-  accuracy: x => all(has({ Prediction: text, MAE: number, RMSE: number, "R\u00b2": number, Games: number }))(x) && x.length > 1,
-  input_names: all(text), inputs: values(all(orNull(number))), importance: all(pairOf(x => text(x) || number(x))),
-  training: has({ line: text, through: text, stats_through: text, changes: all(text) }),
-  seconds: values(number), python_plan_ms: orNull(number),
-};
-const MODEL = { scores: number, from: text, to: text, average_points: number };
-const SHAPES = {
-  nfl: has({
-    ...EITHER, model: has({ ...MODEL, trees: number, min_leaf: number, split_inputs: number, history_games: number, half_life_games: number }), range_held: orNull(number),
-    by_season: all(has({ Season: text, "This model": number, "Betting line": number, "League average": number, Games: number })),
-    calibration: all(has({ "Average chance": orNull(number), "Actually won": orNull(number), Games: number })),
-  }),
-  college: has({
-    ...EITHER, model: has({ ...MODEL, lookback_games: number }),
-    rankings: all(has({ "Overall Rank": number, Team: text, "Overall Score": number, "Offense Score": number, "Defense Score": number })),
-  }),
-};
+let brain = null, asked = 0;
+const waiting = new Map();
 
-/** Throws a plain sentence when a data file can't be trusted. */
-function check(file) {
-  if (!file || typeof file !== "object") throw new Error("The data file is damaged.");
-  if (file.version > VERSION) throw new Error("The new data needs a newer version of this app.");
-  if (file.version !== VERSION) throw new Error("This data was made for an older version of this app.");
-  if (!file.nfl && !file.college) throw new Error("The data file is empty.");
-  if (!instant(file.created)) throw new Error("The data file is damaged.");
-  for (const name of Object.keys(LEAGUES)) {
-    const d = file[name];
-    if (!d) continue;
-    const good = SHAPES[name](d)
-      && new Set(d.teams.map(t => t.id)).size === d.teams.length && new Set(d.games.map(g => g.game_id)).size === d.games.length
-      && Object.values(d.inputs).every(row => row.length === d.input_names.length);
-    if (!good) throw new Error("The data file is damaged.");
-  }
-  return file;
+function ask(name, args = [], progress = null) {
+  return new Promise((resolve, reject) => {
+    waiting.set(++asked, { resolve, reject, progress });
+    brain.postMessage({ id: asked, name, args });
+  });
 }
 
-/** Use a file only if every league in it can be drawn, down to each game's details. */
-function adopt(file) {
-  const before = { data, league };
-  try {
-    data = check(file);
-    for (const name of Object.keys(LEAGUES)) {
-      league = name;
-      if (!data[name]) continue;
-      page(data[name]);
-      for (const game of data[name].games) detail(data[name], game);
+function startBrain() {
+  brain = new Worker("model/brain.js", { type: "module" });
+  const helpers = new Map();
+  brain.onmessage = ({ data }) => {
+    if (data.hire) {
+      const helper = new Worker("model/worker.js", { type: "module" });
+      helpers.set(data.hire, helper);
+      helper.onerror = event => brain.postMessage({ broken: data.hire, why: event.message });
+      return helper.postMessage({ port: data.port }, [data.port]);
     }
-  } catch (error) {
-    data = before.data;
-    throw error;
-  } finally {
-    league = before.league;
-  }
+    if (data.fire) {
+      helpers.get(data.fire)?.terminate();
+      return helpers.delete(data.fire);
+    }
+    const call = waiting.get(data.id);
+    if (data.progress) return call.progress?.(...data.progress);
+    waiting.delete(data.id);
+    if (data.error) call.reject(new Error(data.error)); else call.resolve(data.result);
+  };
+  brain.onerror = event => {
+    const problem = new Error(event.message || "The model couldn't start.");
+    waiting.forEach(call => call.reject(problem));
+    waiting.clear();
+  };
 }
 
-/** A league missing from the new file keeps what the phone already has. */
-function merged(file, old) {
-  const out = { version: file.version, created: file.created };
-  for (const name of Object.keys(LEAGUES)) out[name] = file[name] || (old && old[name]) || null;
-  return out;
-}
-
-/** Called by the app with a freshly downloaded file. Returns the text to keep, or null. */
-window.accept = text => {
+/** Works out a league's report again from what is on the phone. */
+async function load(name) {
   try {
-    const fresh = merged(check(JSON.parse(text)), data);
-    adopt(fresh);
-    draw();
-    return JSON.stringify(fresh);
-  } catch (error) { console.warn(error); return null; }
-};
-window.checked = (when, problem) => {
-  lastCheck = when; trouble = problem;
-  const line = document.getElementById("checked");
-  if (line) line.textContent = checkedText();
-};
-/** Kickoffs may have passed while the app was in the background. */
-window.resumed = () => { if (data) draw(); };
-window.goBack = () => {
-  if (openGame === null) return false;
-  openGame = null; draw(); return true;
-};
-
-function checkedText() {
-  const at = lastCheck ? `Data checked ${day(lastCheck, { hour: "numeric", minute: "2-digit" })}` : "Data not checked yet";
-  if (phone && !phone.canUpdate()) return "This preview uses the data packed with the app; it doesn't download any yet.";
-  return at + (trouble ? `; the last check failed (${trouble}), so this is the last good copy.` : ".");
+    reports[name] = await ask("report", [name]);
+    state[name].problem = null;
+  } catch (error) { state[name].problem = error.message; }
+  state[name].loading = false;
+  if (name === league || inSettings) draw();
 }
 
-const started = (d, g) => !d.replay && (g.final !== null || (g.kickoff !== null && Date.parse(g.kickoff) <= Date.now()));
+/** Looks for new results. The app asks about each file at most every five minutes, however often this runs. */
+async function refresh(name) {
+  try {
+    const { changed, problem, checked } = await ask("refresh", [name]);
+    Object.assign(state[name], { checked: checked || state[name].checked, trouble: problem });
+    if (changed || !reports[name]) await load(name);
+  } catch (error) { state[name].trouble = error.message; }
+  const line = document.getElementById("checked-" + name);
+  if (line) line.textContent = checkedText(name);
+}
+async function refreshAll() {
+  clearTimeout(refreshAll.timer);
+  refreshAll.timer = setTimeout(refreshAll, CHECK_MS + 2000);
+  if (document.visibilityState === "hidden") return;
+  for (const name of [league, ...Object.keys(LEAGUES).filter(other => other !== league)]) await refresh(name);
+}
+
+function checkedText(name) {
+  const { checked, trouble } = state[name];
+  const at = checked ? `Results checked ${day(checked, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : trouble ? "" : "Checking for new results\u2026";
+  return !trouble ? at + (checked ? "." : "") : `${at}${at && ". "}The last check didn't work (${trouble}), so this is the last good copy.`;
+}
+
+/** Kickoffs may have passed while the app was in the background. */
+window.resumed = () => { if (reports[league]) draw(); if (brain) refreshAll(); };
+window.goBack = () => {
+  if (inSettings) { closeSettings(); return true; }
+  if (openTeam === null && view === "scores") return false;
+  if (openTeam !== null) openTeam = null; else view = "scores";
+  draw(); return true;
+};
 
 // ---------------------------------------------------------------- the person's choices
 
@@ -252,14 +224,14 @@ function rulesOf(d, saved) {
 }
 
 function loadChoice(name) {
-  const d = data[name];
+  const d = reports[name];
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(`${name}-${d.season}`)) || {}; } catch { /* start fresh */ }
   const rules = rulesOf(d, saved);
   // Weeks that can still be planned: some league game hasn't kicked off.
   const weeks = [];
   for (let w = Math.max(d.week, rules.first_week); w <= rules.last_week; w++) {
-    if (weeks.length || d.games.some(g => g.week === w && g.regular && !started(d, g))) weeks.push(w);
+    if (weeks.length || d.games.some(g => g.week === w && g.regular && !started(g))) weeks.push(w);
   }
   const from = weeks.includes(saved.from) ? saved.from : weeks[0];
   const later = weeks.filter(w => w >= from);
@@ -271,7 +243,7 @@ function loadChoice(name) {
 }
 
 function change(changes) {
-  const key = `${league}-${data[league].season}`;
+  const key = `${league}-${reports[league].season}`;
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(key)) || {}; } catch { /* start fresh */ }
   localStorage.setItem(key, JSON.stringify({ ...saved, ...changes }));
@@ -280,33 +252,90 @@ function change(changes) {
 
 // ---------------------------------------------------------------- figures
 
-/** Both teams' score distributions, back to back, in three-point bands. */
-function scoreFigure(d, game, result) {
-  const bands = new Map();
-  for (const [score, home, away] of result.scores) {
-    const key = Math.floor(score / 3), band = bands.get(key) || [0, 0];
-    band[0] += home; band[1] += away; bands.set(key, band);
+/** Chances gathered into bands: [first value, last value, chance], every band between the outer ones included. */
+function banded(chances, bandOf, endsOf) {
+  const sums = new Map();
+  for (const [value, chance] of chances) sums.set(bandOf(value), (sums.get(bandOf(value)) || 0) + chance);
+  const keys = [...sums.keys()], out = [];
+  for (let k = Math.min(...keys); k <= Math.max(...keys); k++) out.push({ k, ends: endsOf(k), chance: sums.get(k) || 0 });
+  return out;
+}
+const pointBands = (chances, wide) => banded(chances, v => Math.floor(v / wide), k => [k * wide, k * wide + wide - 1]);
+/** Winning margins in threes on either side of a tie, so no band mixes the two winners. */
+const marginBands = chances => banded(chances, v => Math.sign(v) * Math.ceil(Math.abs(v) / 3), k => k > 0 ? [3 * k - 2, 3 * k] : k < 0 ? [3 * k, 3 * k + 2] : [0, 0]);
+
+/**
+ * One distribution: a bar for each band, the predicted value as a line and the middle 80% shaded.
+ * `at` turns a value into a place, counted in bands. `scale` lets two figures share their axes.
+ */
+function distribution({ bands, at, range, predicted, fill, axis, tick, ticks, name, says, sides, scale }) {
+  const first = scale?.first ?? bands[0].k, last = scale?.last ?? bands.at(-1).k, top = scale?.top ?? Math.max(...bands.map(b => b.chance));
+  const W = 360, H = 200, left = 34, right = W - 6, high = 34, base = 156, step = (right - left) / (last - first + 1);
+  const x = place => left + (place - first) * step, y = chance => base - (base - high) * chance / top;
+  const svg = h("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": name });
+  const from = x(at(range[0] - .5)), to = x(at(range[1] + .5));
+  svg.append(h("rect.middle", { x: from, y: high, width: to - from, height: base - high }));
+  const line = [.01, .02, .05, .1, .2, .5].find(gap => top / gap <= 4) || 1;
+  for (let c = 0; c <= top; c += line) svg.append(c ? h("line.grid", { x1: left, x2: right, y1: y(c), y2: y(c) }) : "",
+    h("text", { x: left - 5, y: y(c) + 4, "text-anchor": "end" }, `${Math.round(100 * c)}%`));
+  const read = h("p.small", { "aria-live": "polite" }, "Tap a bar to read its chance.");
+  for (const band of bands) {
+    if (band.chance) svg.append(h("rect." + fill(band.k), { x: x(band.k) + 1, y: y(band.chance), width: Math.max(step - 2, 1), height: base - y(band.chance) }));
+    const say = () => { read.textContent = `${says(band.ends)}: ${band.chance ? percent(band.chance, 1) : "no past error gives this"}.`; };
+    svg.append(h("rect", { x: x(band.k), y: high, width: step, height: base - high, fill: "transparent", onclick: say, onpointerenter: say }));
   }
-  const keys = [...bands.keys()], first = Math.min(...keys), last = Math.max(...keys), count = last - first + 1;
-  const top = Math.max(...[...bands.values()].flat()), W = 360, H = 190, left = 4, base = 88, tall = 70, step = (W - 2 * left) / count;
-  const svg = h("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Chance of each score for ${fullName(d, game.away)} and ${fullName(d, game.home)}` });
-  const read = h("p.small", { "aria-live": "polite" }, "Tap a band to read its chances.");
-  for (const [key, [home, away]] of bands) {
-    const x = left + (key - first) * step, up = tall * away / top, down = tall * home / top;
-    svg.append(
-      h("rect.away-fill", { x: x + 1, y: base - up, width: Math.max(step - 2, 1), height: up }),
-      h("rect.home-fill", { x: x + 1, y: base + 18, width: Math.max(step - 2, 1), height: down }));
-    const say = () => { read.textContent = `${key * 3} to ${key * 3 + 2} points: ${nameOf(d, game.away)} ${percent(away)}, ${nameOf(d, game.home)} ${percent(home)}`; };
-    svg.append(h("rect", { x, y: 0, width: step, height: H, fill: "transparent", onclick: say, onpointerenter: say }));
+  svg.append(h("line.axis", { x1: left, x2: right, y1: base, y2: base }));
+  for (const value of ticks) {
+    const place = x(at(value));
+    if (place >= left && place <= right) svg.append(h("line.axis", { x1: place, x2: place, y1: base, y2: base + 4 }), h("text", { x: place, y: base + 17, "text-anchor": "middle" }, tick(value)));
   }
-  for (let s = Math.ceil(first * 3 / 10) * 10; s <= last * 3 + 2; s += 10) {
-    svg.append(h("text", { x: left + (s / 3 - first) * step, y: base + 13, "text-anchor": "middle" }, String(s)));
-  }
-  svg.append(h("line.axis", { x1: 0, x2: W, y1: base, y2: base }), h("line.axis", { x1: 0, x2: W, y1: base + 18, y2: base + 18 }),
-    h("text", { x: W, y: 12, "text-anchor": "end" }, nameOf(d, game.away)), h("text", { x: W, y: H - 4, "text-anchor": "end" }, nameOf(d, game.home)));
-  return h("figure.plot", null, svg,
-    h("figcaption", null, h("b", null, "Figure. "), "Chance of each final score in bands of three points: ",
-      h("span.key.away"), nameOf(d, game.away), " above, ", h("span.key.home"), nameOf(d, game.home), " below."), read);
+  const mark = x(at(predicted.value)), end = mark > W - 90 ? "end" : mark < left + 60 ? "start" : "middle";
+  svg.append(h("line.mark", { x1: mark, x2: mark, y1: high - 6, y2: base }), h("text", { x: mark, y: high - 11, "text-anchor": end }, predicted.text),
+    h("text", { x: (left + right) / 2, y: H - 8, "text-anchor": "middle" }, axis));
+  if (sides) svg.append(h("text", { x: left, y: 10 }, sides[0]), h("text", { x: right, y: 10, "text-anchor": "end" }, sides[1]));
+  return { svg, read };
+}
+const tens = (from, to, gap) => { const out = []; for (let v = Math.ceil(from / gap) * gap; v <= to; v += gap) out.push(v); return out; };
+const figure = ({ svg, read }, caption) => h("figure.plot", null, svg, h("figcaption", null, h("b", null, `Figure ${++figure.count}. `), caption), read);
+
+/** "PHI by 7": a margin counts from the home team's side. */
+const byText = (d, game, margin, digits = 0) => +margin.toFixed(digits) === 0 ? "even" : `${nameOf(d, margin > 0 ? game.home : game.away)} by ${Math.abs(margin).toFixed(digits)}`;
+
+/** One game's distributions: each team's points, the winning margin and the total. */
+function graphs(d, game) {
+  const result = outcome(d, game), [home, away] = game.expected, sides = [["away", game.away, 2], ["home", game.home, 1]];
+  const points = sides.map(([, , place]) => pointBands(result.scores.filter(row => row[place]).map(row => [row[0], row[place]]), 3)), all = points.flat();
+  const scale = { first: Math.min(...all.map(b => b.k)), last: Math.max(...all.map(b => b.k)), top: Math.max(...all.map(b => b.chance)) };
+  const span = ([low, high]) => low === high ? `${low}` : `${low} to ${high}`;
+  const teams = sides.map(([key, id], i) => figure(distribution({
+    bands: points[i], scale, at: v => (v + .5) / 3, range: [result[key].p10, result[key].p90], fill: () => key + "-fill",
+    predicted: { value: result[key].expected, text: `predicted ${fixed(result[key].expected, 1)}` }, axis: `points scored by ${nameOf(d, id)}`,
+    ticks: tens(0, scale.last * 3 + 2, 10), tick: String, says: ends => `${nameOf(d, id)} scores ${span(ends)}`,
+    name: `Chance of each score for ${fullName(d, id)}`,
+  }), `${fullName(d, id)}: the chance of each final score, in bands of three points. Shaded: the middle 80%, ${result[key].p10} to ${result[key].p90}.`));
+
+  const { margin, total } = result, marginAt = v => .5 + (Math.abs(v) <= .5 ? v : Math.sign(v) * (.5 + (Math.abs(v) - .5) / 3));
+  const lean = marginBands(margin.chances), sums = pointBands(total.chances, 5), tie = lean.find(b => b.k === 0)?.chance || 0;
+  const said = ends => ends[0] === 0 && ends[1] === 0 ? "A tie" : `${nameOf(d, ends[0] > 0 ? game.home : game.away)} wins by ${span(ends.map(Math.abs).sort((a, b) => a - b))}`;
+  const winning = figure(distribution({
+    bands: lean, at: marginAt, range: [margin.p10, margin.p90], fill: k => k > 0 ? "home-fill" : k < 0 ? "away-fill" : "tie-fill",
+    predicted: { value: home - away, text: `predicted ${byText(d, game, home - away, 1)}` }, axis: "winning margin, in points",
+    ticks: tens(lean[0].ends[0], lean.at(-1).ends[1], 10), tick: v => String(Math.abs(v)), says: said, sides: [`\u2190 ${nameOf(d, game.away)} wins`, `${nameOf(d, game.home)} wins \u2192`],
+    name: `Chance of each winning margin, ${matchup(d, game)}`,
+  }), `The winning margin, in bands of three points on each side of a tie. The bars on ${nameOf(d, game.home)}'s side add up to its ${percent(result.home.win_probability)} win chance${tie ? `, with half of the ${percent(tie, 1)} for a tie` : ""}. Shaded: the middle 80%, ${byText(d, game, margin.p10)} to ${byText(d, game, margin.p90)}.`);
+  const added = figure(distribution({
+    bands: sums, at: v => (v + .5) / 5, range: [total.p10, total.p90], fill: () => "tie-fill",
+    predicted: { value: home + away, text: `predicted ${fixed(home + away, 1)}` }, axis: "both teams' points added", ticks: tens(sums[0].ends[0], sums.at(-1).ends[1], 20), tick: String,
+    says: ends => `${span(ends)} points in total`, name: `Chance of each total, ${matchup(d, game)}`,
+  }), `The total, in bands of five points. Shaded: the middle 80%, ${total.p10} to ${total.p90}.`);
+
+  const values = (heads, rows) => h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, heads.map((x, i) => h(i ? "th.num" : "th", null, x)))),
+    h("tbody", null, rows.map(row => h("tr", null, row.map((x, i) => h(i ? "td.num" : "td", null, x)))))));
+  const share = chance => chance ? percent(chance, 1) : "\u2013", both = [];
+  for (let k = scale.first; k <= scale.last; k++) both.push([span([3 * k, 3 * k + 2]), ...points.map(bands => share(bands.find(b => b.k === k)?.chance))]);
+  return [...teams, winning, added, h("details", null, h("summary", null, "The same chances as tables"),
+    values(["Points", nameOf(d, game.away), nameOf(d, game.home)], both),
+    values(["Margin", "Chance"], lean.map(b => [said(b.ends), share(b.chance)])), values(["Total", "Chance"], sums.map(b => [span(b.ends), share(b.chance)])))];
 }
 
 /** How often teams given each chance really won. */
@@ -325,11 +354,133 @@ function reliabilityFigure(rows) {
     svg.append(h("circle.home-fill", { cx: px, cy: py, r: 5, stroke: "var(--paper)", "stroke-width": 2 }),
       h("text", { x: px + 9, y: py + 14 }, `${row.Games} games`));
   }
-  return h("figure.plot", null, svg, h("figcaption", null, h("b", null, "Figure. "),
+  return h("figure.plot", null, svg, h("figcaption", null, h("b", null, `Figure ${++figure.count}. `),
     "How often the home team really won, against the chance it was given. On the dashed line the two are equal."));
 }
 
-// ---------------------------------------------------------------- the paper
+// ---------------------------------------------------------------- training
+
+const seconds = n => n < 90 ? plural(Math.max(1, Math.round(n)), "second") : `${Math.round(n / 60)} minutes`;
+
+/** Says how long it will take first, and asks before a long run. */
+async function train(name, sure = false) {
+  const now = state[name];
+  if (Object.values(state).some(other => other.run)) { now.said = "A training run is already under way."; return draw(); }
+  now.said = null; now.offer = null;
+  const estimating = now.run = { text: "Working out how long this takes\u2026", done: 0, total: 0 };
+  draw();
+  try {
+    const { weeks, seconds: takes } = await ask("estimate", [name]);
+    // The worker had nothing to stop yet.
+    if (estimating.stopped) throw new Error("Stopped.");
+    if (!sure && takes > LONG_RUN) {
+      now.offer = { weeks, takes }; now.run = null;
+      return draw();
+    }
+    phone?.busy(true);
+    const began = performance.now();
+    await ask("train", [name], (done, total) => {
+      const left = done > 1 ? (performance.now() - began) / 1000 / done * (total - done) : null;
+      now.run = { done, total, text: `${done} of ${plural(total, "forest")} grown${left ? `, about ${seconds(left)} left` : ""}` };
+      showRun(name, now.run);
+    });
+    const took = (performance.now() - began) / 1000;
+    await load(name);
+    now.said = `Trained in ${seconds(took)}.`;
+  } catch (error) {
+    now.said = error.message === "Stopped." ? "Training stopped. The model in use hasn't changed, and the weeks already tested are kept."
+      : `Training stopped: ${error.message} The model in use hasn't changed.`;
+  } finally {
+    now.run = null;
+    phone?.busy(false);
+    // Also when the other league is open: its button waited for this.
+    draw();
+  }
+}
+
+function showRun(name, run) {
+  const text = document.getElementById("run-text-" + name), bar = document.getElementById("run-bar-" + name);
+  if (text) text.textContent = run.text;
+  if (bar && run.total) { bar.setAttribute("max", run.total); bar.setAttribute("value", run.done); }
+}
+
+const FIELDS = {
+  nfl: [
+    ["history_games", "Games to look back", 4, 40, 1, "The most games behind each team's recent form."],
+    ["half_life_games", "Games until a game counts half", 1, 40, 0.5, "Lower means recent games count for more."],
+    ["train_seasons", "Earlier seasons to learn from", 1, 6, 1, "The season so far is always added. More seasons may need a download."],
+  ],
+  college: [
+    ["lookback_games", "Games to look back", 3, 15, 1, "Finished games behind each team's recent form."],
+    ["first_season", "First training season", 2018, 2100, 1, "Earlier seasons give more games to learn from, but older football. They may need a download."],
+  ],
+};
+
+function trainingSettings(name, d) {
+  const now = state[name], draft = now.draft || d.settings;
+  const save = async wanted => {
+    try {
+      await ask("saveSettings", [name, wanted]);
+      Object.assign(now, { draft: null, offer: null, said: "Saved. Press Train to use these settings." });
+      await load(name);
+      refresh(name);
+    } catch (error) { now.said = error.message; draw(); }
+  };
+  return h("details", { open: now.settingsOpen, ontoggle: e => { now.settingsOpen = e.target.open; } },
+    h("summary", null, "Training settings"),
+    h("div.choices", null,
+      FIELDS[name].map(([key, label, min, max, step, help]) => h("label", null, label,
+        h("input", { type: "number", inputmode: "decimal", min, max, step, value: draft[key], oninput: e => { now.draft = { ...(now.draft || d.settings), [key]: e.target.value }; } }),
+        h("span.small", null, `${help} From ${min} to ${max === 2100 ? "last season" : max}.`))),
+      h("p.small", null, "Saving doesn't train. Used teams, the goal week and the pick'em settings never need training."),
+      h("div.row", null, h("button.button", { onclick: () => save(now.draft || d.settings) }, "Save"),
+        h("button.button", { onclick: () => save(d.defaults) }, "Back to the defaults"))));
+}
+
+/** One line on every page: the model it uses, and when something needs doing, a way to that league's settings. */
+function modelLine(d) {
+  const r = d.record, run = state[league].run, link = text => h("button.link", { onclick: () => openSettings(league) }, text);
+  if (run) return h("p.note", null, `${r ? "A new model" : "The first model"} is being trained. `, link("See how far it is"));
+  if (!r) return h("p.note", null, `There is no model for ${d.week_names[d.week]} yet, so there are no predictions. `, link("Train it in Settings"));
+  if (!d.changes?.length) return h("p.small", null, `Uses the model trained ${day(r.trained_at, { dateStyle: "medium", timeStyle: "short" })}, on games through ${r.through}.`);
+  const settings = Object.keys(d.used).some(key => d.used[key] !== d.settings[key]), results = d.changes.length > settings;
+  return h("p.note", null, `${settings && results ? "Results and training settings have" : settings ? "The training settings have" : "Results have"} changed since the model was trained. `, link("Train it in Settings"));
+}
+
+/** Which model the pages use, what is newer, and the only button that trains. */
+function modelBox(name, d) {
+  const now = state[name], r = d.record;
+  const other = Object.keys(LEAGUES).find(key => key !== name && state[key].run);
+  const busy = now.run && h("div", null, h("p", { id: "run-text-" + name, "aria-live": "polite" }, now.run.text),
+    h("progress", { id: "run-bar-" + name, max: now.run.total || null, value: now.run.total ? now.run.done : null }),
+    h("button.button", { onclick: () => { now.run.stopped = true; showRun(name, { text: "Stopping\u2026" }); ask("stop"); } }, "Stop"),
+    h("p.small", null, "You can read the other pages meanwhile. Keep the app open: finished weeks are saved if you stop."));
+  const offer = now.offer && h("div.note", null,
+    h("p", null, `This will take about ${seconds(now.offer.takes)} on this phone: a new forest, and one for each of ${plural(now.offer.weeks, "past week")} to test it honestly. The next training is quick, because tested weeks are kept.`),
+    h("div.row", null, h("button.button.train", { disabled: !!other, onclick: () => train(name, true) }, "Start"), h("button.button.train", { onclick: () => { now.offer = null; draw(); } }, "Not now")));
+  return h("div", null,
+    r ? h("p", null, h("b", null, "Model. "), `Trained ${day(r.trained_at, { dateStyle: "medium", timeStyle: "short" })} on ${r.line}.`,
+      d.stats_through !== r.through && ` Team stats run through ${d.stats_through}.`)
+      : h("p", null, h("b", null, "No model yet. "), `Press Train to get predictions for ${d.week_names[d.week]}.`),
+    d.changes?.length > 0 && h("p.note", null, d.changes.join(" "), " Press Train to update the predictions."),
+    d.settings_lost && h("p.note", null, "The phone couldn't read your saved training settings just now, so the defaults are shown below. Saving would replace yours."),
+    now.said && h("p.note", { role: "status" }, now.said),
+    busy || offer || h("button.button.train", { disabled: !!other, onclick: () => train(name) }, "Train"),
+    !busy && other && h("p.small", null, `${LEAGUES[other]} is training now. This can start when it's done.`),
+    r?.previous && comparison(r),
+    trainingSettings(name, d), checkedLine(name));
+}
+
+const checkedLine = name => h("p.small", null, h("span", { id: "checked-" + name }, checkedText(name)), " Source: ", h("a", { href: SOURCES[name][1] }, SOURCES[name][0]), ".");
+
+function comparison(r) {
+  // The change between the figures as shown, so the sentence always adds up.
+  const [before, after] = [r.previous.accuracy.MAE.toFixed(2), r.accuracy.MAE.toFixed(2)], change = after - before;
+  return h("p.small", null, before === after ? `The last training left the average error at ${before} points.` :
+    `The last training made the average error ${Math.abs(change).toFixed(2)} points ${change > 0 ? "higher (worse)" : "lower (better)"}: ${before} before, ${after} now.`);
+}
+
+// ---------------------------------------------------------------- the survival report
 
 function kickoffText(game) {
   if (!game.kickoff) return "";
@@ -338,24 +489,29 @@ function kickoffText(game) {
 const matchup = (d, g) => `${nameOf(d, g.away)} ${g.neutral ? "vs" : "@"} ${nameOf(d, g.home)}`;
 
 function detail(d, game) {
-  const result = outcome(d, game), side = (key, id) => {
+  const result = outcome(d, game), { margin, total } = result, [home, away] = game.expected, side = (key, id) => {
     const t = result[key];
     return [h("span", null, h("span.key." + key), nameOf(d, id)), fixed(t.expected, 1), `${t.p10} to ${t.p90}`, percent(t.win_probability)];
   };
   const both = d.inputs[game.home] && d.inputs[game.away];
-  const digits = i => d.input_names.some((_, k) => [game.home, game.away].some(id => k === i && Math.abs(d.inputs[id][i]) >= 10)) ? 1 : /per |share|turnover/i.test(d.input_names[i]) ? 3 : 2;
-  const box = h("div", null,
+  const digits = i => [game.home, game.away].some(id => Math.abs(d.inputs[id][i]) >= 10) ? 1 : 3;
+  const rows = [side("away", game.away), side("home", game.home),
+    ["Margin", byText(d, game, home - away, 1), `${byText(d, game, margin.p10)} to ${byText(d, game, margin.p90)}`, ""], ["Total", fixed(home + away, 1), `${total.p10} to ${total.p90}`, ""]];
+  return h("div", null,
+    h("p", null, h("b", null, `${fullName(d, game.away)} ${game.neutral ? "vs" : "at"} ${fullName(d, game.home)}. `),
+      game.final ? `Final score: ${nameOf(d, game.away)} ${game.final[1]}, ${nameOf(d, game.home)} ${game.final[0]}.` : `${kickoffText(game)}.`,
+      game.line && game.line[0] !== null && ` ${lineText(d, game)}`),
     h("div.scroll", null, h("table", null,
-      h("thead", null, h("tr", null, ["Team", "Expected", "80% range", "Wins"].map((x, i) => h(i ? "th.num" : "th", null, x)))),
-      h("tbody", null, [side("away", game.away), side("home", game.home)].map(row => h("tr", null, row.map((x, i) => h(i ? "td.num" : "td", null, x))))))),
-    game.line && game.line[0] !== null && h("p.small", null, lineText(d, game)),
-    scoreFigure(d, game, result),
+      h("thead", null, h("tr", null, ["", "Predicted", "Middle 80%", "Wins"].map((x, i) => h(i ? "th.num" : "th", null, x)))),
+      h("tbody", null, rows.map(row => h("tr", null, row.map((x, i) => h(i === 0 ? "td" : i === 2 ? "td.right" : "td.num", null, x))))))),
+    graphs(d, game),
+    h("p.small", null, d.errors.length >= 20 ? `These chances rest on ${plural(d.errors.length, "past game")}: each game's prediction errors are added to this prediction, giving one possible final score.`
+      : `These chances rest on ${plural(d.all_errors.length, "past team score")}: every pair of their prediction errors is added to this prediction, giving one possible final score.`),
     both && h("details", null, h("summary", null, "What the model knew about each team"),
       h("div.scroll", null, h("table", null,
         h("thead", null, h("tr", null, h("th", null, "Before this week"), h("th.num", null, nameOf(d, game.away)), h("th.num", null, nameOf(d, game.home)))),
         h("tbody", null, d.input_names.map((name, i) => h("tr", null, h("td", null, name),
           h("td.num", null, fixed(d.inputs[game.away][i], digits(i))), h("td.num", null, fixed(d.inputs[game.home][i], digits(i))))))))));
-  return h("tr.detail", null, h("td", { colspan: 3 }, box));
 }
 
 function lineText(d, game) {
@@ -364,20 +520,43 @@ function lineText(d, game) {
   return `Betting line: ${side}${total === null ? "" : `, ${total} points in total`}.`;
 }
 
-function gamesTable(d, week) {
-  const games = d.games.filter(g => g.week === week), rows = [];
-  for (const game of games) {
-    const result = outcome(d, game), home = result.home.win_probability >= result.away.win_probability;
-    const open = openGame === game.game_id, toggle = () => { openGame = open ? null : game.game_id; draw(); };
-    rows.push(h("tr.open-me" + (started(d, game) ? ".done" : ""), { onclick: toggle },
-      h("td", null, h("button", { "aria-expanded": String(open), onclick: e => { e.stopPropagation(); toggle(); } }, matchup(d, game)),
-        h("div.small", null, game.final ? `Final ${game.final[1]}\u2013${game.final[0]}` : kickoffText(game))),
-      h("td.num", null, `${fixed(game.expected[1], 1)}\u2013${fixed(game.expected[0], 1)}`),
-      h("td.num", null, `${nameOf(d, home ? game.home : game.away)} ${percent(Math.max(result.home.win_probability, result.away.win_probability))}`)));
-    if (open) rows.push(detail(d, game));
-  }
-  return table("Expected scores, away team first, and the likelier winner. Times are your phone's. Tap a game for its distribution.",
-    ["Game", "Score", "Winner"], rows);
+// The game whose graphs are open in each league, until the app closes.
+const picked = { nfl: null, college: null };
+const pick = game => { picked[league] = game.game_id; draw(); document.getElementById("graphs")?.scrollIntoView({ block: "start", behavior: "instant" }); };
+
+/** The week's games, one line for each team, the away team first. */
+function gamesTable(d, games, open) {
+  const over = games.some(game => game.final), two = (a, b) => [h("div", null, a), h("div", null, b)];
+  const rows = games.map(game => {
+    const { home, away } = outcome(d, game);
+    return h("tr.open-me" + (game === open ? ".chosen" : ""), { onclick: () => pick(game) },
+      h("td", null, h("button", { "aria-label": `Graphs for ${matchup(d, game)}`, onclick: e => { e.stopPropagation(); pick(game); } }, two(fullName(d, game.away), `${game.neutral ? "vs" : "at"} ${fullName(d, game.home)}`)),
+        h("div.small", null, kickoffText(game), !game.final && started(game) && ", under way or awaiting its score")),
+      h("td.num", null, two(fixed(game.expected[1], 1), fixed(game.expected[0], 1))),
+      h("td.num", null, two(percent(away.win_probability), percent(home.win_probability))),
+      over && h("td.num", null, game.final ? two(String(game.final[1]), String(game.final[0])) : ""));
+  });
+  return table("Predicted points and win chances. Tap a game for its graphs. Times are your phone's.", ["Game", "Points", "Wins", ...(over ? ["Final"] : [])], rows);
+}
+
+/** This week's games or, when it has none, those of the next week that does. */
+function weekShown(d) {
+  const week = Math.min(...d.games.map(g => g.week).filter(w => w >= d.week));
+  return { week, games: d.games.filter(g => g.week === week) };
+}
+const noGames = (d, week) => week !== d.week && h("p.note", null, `There are no ${league === "nfl" ? "NFL" : "SEC"} games in ${d.week_names[d.week] || `Week ${d.week}`}, so this is the next week with some.`);
+
+/** The recommended picks for the first week that can still be played, with their score distributions. */
+function picksSection(d, plan) {
+  const now = plan?.season?.weeks[0] || plan?.goal?.weeks[0];
+  if (!now) return "";
+  const seen = new Set();
+  return section("Recommended picks in detail", now.picks.map(pick => {
+    const game = d.games.find(g => g.game_id === pick.game_id);
+    if (!game || seen.has(game.game_id)) return "";
+    seen.add(game.game_id);
+    return [h("h3", null, `${fullName(d, pick.team_id)}, ${d.week_names[now.week]}`), detail(d, game)];
+  }));
 }
 
 function planTable(d, plan, caption) {
@@ -449,109 +628,233 @@ function settings(d, choice) {
         onclick: () => set({ double_weeks: rules.double_weeks.includes(w) ? rules.double_weeks.filter(x => x !== w) : [...rules.double_weeks, w].sort((a, b) => a - b) }),
       }, String(w)))),
       h("label.check", null, h("input", { type: "checkbox", checked: rules.once_only, onchange: e => set({ once_only: e.target.checked }) }), "Each team only once a season"),
-      choice.ownRules && h("button.button", { onclick: () => change({ rules: null }) }, "Back to the desktop's settings")));
+      choice.ownRules && h("button.button", { onclick: () => change({ rules: null }) }, "Back to the defaults")));
 }
 
 function accuracySection(d) {
-  const [model, ...others] = d.accuracy, base = others.at(-1), gain = 1 - model.MAE / base.MAE;
+  const [model, ...others] = d.accuracy, base = others.at(-1), line = others.find(a => a.Prediction === "Betting line"), gain = 1 - model.MAE / base.MAE;
   return section("How good is it?",
     prose("p", `In ${plural(model.Games, "past game")} predicted only from earlier ones, a team's score was off by ${model.MAE.toFixed(2)} points on average, `
       + `${gain >= 0 ? `${percent(gain)} less` : `${percent(-gain)} more`} than guessing the league average. `
-      + (league === "nfl" ? "The betting line is still better. " : "")
+      + (line ? `The betting line's error was ${line.MAE.toFixed(2)}. ` : "")
       + (d.range_held ? `The 80% ranges held the real score ${percent(d.range_held)} of the time.` : "")),
     table("Error on past games, in points per team. Lower is better, except for R\u00b2.", ["Prediction", "MAE", "RMSE", "R\u00b2"],
       d.accuracy.map(a => [a.Prediction, fixed(a.MAE, 2), fixed(a.RMSE, 2), fixed(a["R\u00b2"], 3)])),
-    d.by_season && table("Average error (MAE) season by season. The settings were chosen on 2023 to 2025, so 2026 is the fairest test.",
+    d.by_season && table("Average error (MAE) season by season." + (JSON.stringify(d.used) === JSON.stringify(d.defaults) ? " The default settings were chosen on 2023 to 2025, so 2026 is the fairest test." : ""),
       ["Season", "Model", "Line", "Average", "Games"],
       d.by_season.map(s => [s.Season, fixed(s["This model"], 2), fixed(s["Betting line"], 2), fixed(s["League average"], 2), String(s.Games)])),
     d.calibration && reliabilityFigure(d.calibration),
+    prose("p", "Every past week was predicted by a forest grown only from the games before it, so none of these games was known in advance."),
     prose("p", `With $n = ${d.errors.length}$ past games, a chance near 50% could be off by about ${Math.round(100 / Math.sqrt(d.errors.length) * 1.96 / 2)} points either way from the sample size alone.`));
 }
 
 function methodSection(d) {
   const m = d.model, sum = "\\sum_{i=1}^{n}";
   const nfl = [
-    prose("p", `Each team's score is predicted by a random forest: the average of $B = ${m.trees}$ decision trees, each grown on a random sample of past scores, with $k = ${d.importance.length}$ inputs $x$. Every split looks at ${m.split_inputs} random inputs and every leaf keeps at least ${m.min_leaf} scores:`),
+    prose("p", `Each team's score is predicted by a random forest: the average of $B = ${m.trees}$ decision trees, each grown on a random sample of past scores, with $k = ${d.importance.length}$ inputs $x$. Every split looks at ${m.looksAt} random inputs and every leaf keeps at least ${m.minLeaf} scores:`),
     math("\\hat{s} = \\frac{1}{B} \\sum_{b=1}^{B} T_b(x)", true),
     prose("p", `The average score learned from was ${m.average_points.toFixed(1)}. Form is each team's last ${m.history_games} games, where a game counts half as much as one ${m.half_life_games} games later:`),
     math(`w_g = 2^{-g/${m.half_life_games}}`, true),
   ];
   const college = [
-    prose("p", `Each team's score is predicted by a random forest: the average of $B$ decision trees, each grown on a random sample of past games, with $k = ${d.importance.length}$ inputs $x$ from both teams' last ${m.lookback_games} games:`),
+    prose("p", `Each team's score is predicted by a random forest: the average of $B = ${m.trees}$ decision trees, each grown on a random sample of past games, with $k = ${d.importance.length}$ inputs $x$ from both teams' last ${m.lookback_games} games:`),
     math("\\hat{s} = \\frac{1}{B} \\sum_{b=1}^{B} T_b(x)", true),
   ];
   return section("Method", league === "nfl" ? nfl : college,
     prose("p", `It learned from ${plural(m.scores, "team score")}, ${m.from} to ${m.to}. The win chance replays every past error pair $(e^h_i, e^a_i)$ on this game, sharing equal scores:`),
     math(`P(\\text{home}) = \\frac{1}{n} ${sum} \\left( \\mathbf{1}[h_i > a_i] + \\tfrac{1}{2}\\,\\mathbf{1}[h_i = a_i] \\right)`, true),
     math("h_i = \\operatorname{round}(\\hat{s}_h + e^h_i), \\quad a_i = \\operatorname{round}(\\hat{s}_a + e^a_i)", true),
+    table(league === "nfl" ? "What moves a prediction: points added when an input rises from half a typical change below its average to half above, and its share of the forest's splits." : "How much each input matters to the forest (shares of 1).",
+      league === "nfl" ? ["Input", "Points", "Share"] : ["Input", "Share"],
+      d.importance.map(({ input, points, share }) => league === "nfl" ? [input, fixed(points, 2), fixed(share, 3)] : [input, fixed(share, 3)])));
+}
+
+function planMethod(plan) {
+  return section("Method",
     prose("p", "A plan's survival is the product of its picks' chances, and the best plan is the exact maximum over every allowed assignment of teams to weeks:"),
     math("\\max_{\\text{picks}} \\; \\prod_{w} \\prod_{t \\in \\text{picks}_w} p_{t,w}", true),
-    prose("p", "This treats games as independent."),
-    table(league === "nfl" ? "What moves a prediction: points added when an input rises from half a typical change below its average to half above." : "How much each input matters to the forest (shares of 1).",
-      ["Input", league === "nfl" ? "Points" : "Share"], d.importance.map(([name, value]) => [name, fixed(value, league === "nfl" ? 2 : 3)])));
+    prose("p", "This treats games as independent. The win chances are the Score Predictor's."),
+    plan && h("p.small", null, `Both plans and their win chances took ${plan.ms.toFixed(1)} ms on this phone.`));
 }
 
-function timesSection(d, plan) {
-  const rows = [];
-  if (plan) {
-    rows.push(["Both plans and all win chances, Blood on this phone", `${plan.ms.toFixed(1)} ms`]);
-    if (d.python_plan_ms) rows.push(["Season plan only, Python on the desktop", `${d.python_plan_ms.toFixed(1)} ms`]);
-  }
-  for (const [name, seconds] of Object.entries(d.seconds)) rows.push([`${name}, desktop`, `${(1000 * seconds).toFixed(seconds < .01 ? 1 : 0)} ms`]);
-  return section("Data and run times",
-    h("p", null, d.training.line + ". " + (d.training.stats_through !== d.training.through ? `Team stats run through ${d.training.stats_through}. ` : ""),
-      ...d.training.changes.map(c => c + " "), "Training happens only in the desktop app."),
-    h("p", null, "Scores and plays: ", h("a", { href: SOURCES[league][1] }, SOURCES[league][0]), `. This file was made ${day(Date.parse(data.created), { dateStyle: "medium", timeStyle: "short" })}. `, h("span", { id: "checked" }, checkedText())),
-    table("Run times.", ["Step", "Time"], rows));
+function scheduleSection(d) {
+  const week = d.schedule_week ?? d.week;
+  return section(`Games in ${d.week_names[week]}`, noGames(d, week), table("The schedule. Predictions appear here after training. Times are your phone's.", ["Game", "Kickoff"],
+    d.schedule.map(g => [`${g.away} ${g.neutral ? "vs" : "@"} ${g.home}`, kickoffText(g)])));
 }
 
-function rankingSection(d) {
-  if (!d.rankings) return null;
-  return section("SEC ranking", table(`Offence and defence scores run from 0 to 100, entering Week ${d.week}.`, ["", "Team", "Overall", "Off.", "Def."],
-    d.rankings.map(r => [String(r["Overall Rank"]), r.Team, fixed(r["Overall Score"], 1), fixed(r["Offense Score"], 1), fixed(r["Defense Score"], 1)]), { words: [1] }));
+const teamName = (d, id) => d.teams.find(t => t.id === id).name;
+
+function abstract(d, week, games) {
+  const label = d.week_names[week], sure = games.map(g => {
+    const { home, away } = outcome(d, g), first = home.win_probability >= away.win_probability;
+    return { game: g, p: Math.max(home.win_probability, away.win_probability), team: first ? g.home : g.away, other: first ? g.away : g.home };
+  }).sort((a, b) => b.p - a.p);
+  const over = sure.filter(({ game }) => game.final), ahead = sure.filter(({ game }) => !started(game)), last = ahead.at(-1);
+  const right = over.filter(({ game, team }) => game.final[team === game.home ? 0 : 1] > game.final[team === game.home ? 1 : 0]).length;
+  return h("div.abstract", null, h("b", null, "Abstract"), `We predict ${plural(games.length, league === "nfl" ? "NFL game" : "SEC game")} in ${label}.`,
+    over.length > 0 && ` ${over.length === games.length ? "All" : over.length} ${over.length === 1 ? "is" : "are"} finished, and the likelier team won ${right}.`,
+    ahead.length > 0 && ` The surest winner ${ahead.length < games.length ? "still to play " : ""}is ${fullName(d, ahead[0].team)} over ${fullName(d, ahead[0].other)} (${percent(ahead[0].p)})`
+      + (ahead.length > 1 ? `; the closest game is ${fullName(d, last.team)} against ${fullName(d, last.other)} (${percent(last.p)}).` : "."));
 }
 
-function abstract(d, choice, plan, week) {
-  const label = w => d.week_names[w] || `Week ${w}`, games = d.games.filter(g => g.week === week);
-  const best = games.map(g => { const r = outcome(d, g), home = r.home.win_probability >= r.away.win_probability; return { p: Math.max(r.home.win_probability, r.away.win_probability), team: home ? g.home : g.away, other: home ? g.away : g.home }; })
-    .sort((a, b) => b.p - a.p);
-  const parts = [`We predict ${plural(games.length, league === "nfl" ? "NFL game" : "SEC game")} in ${label(week)}.`];
-  if (best.length) parts.push(` The surest winner is ${fullName(d, best[0].team)} over ${fullName(d, best[0].other)} (${percent(best[0].p)})`
-    + (best.length > 1 ? `; the closest game is ${fullName(d, best.at(-1).team)} against ${fullName(d, best.at(-1).other)} (${percent(best.at(-1).p)}).` : "."));
-  if (plan?.season) {
-    const now = plan.season.weeks[0];
-    parts.push(` For the pick'em, take ${listed(now.picks.map(p => fullName(d, p.team_id)))} in ${label(now.week)}: the best plan survives to ${label(choice.rules.last_week)} with probability ${percent(plan.season.survival, 1)}.`);
-  }
-  return h("div.abstract", null, h("b", null, "Abstract"), parts.join(""));
-}
+const title = (text, d) => h("header", null, h("h1", null, text), h("p", null, "StockPig"), h("p.small", null, day(Date.now(), { dateStyle: "long" })), pages());
 
-/** The whole paper for one league, as a list of parts. */
-function page(d) {
-  table.count = section.count = 0;
-  const choice = loadChoice(league), plan = choice.weeks.length ? makePlan(d, choice) : null;
-  const weeks = [...new Set(d.games.map(g => g.week))].sort((a, b) => a - b);
-  const current = weeks.find(w => d.games.some(g => g.week === w && !started(d, g))) ?? weeks.at(-1) ?? d.week;
-  const shown = weeks.includes(chosenWeek[league]) ? chosenWeek[league] : current;
-  const label = w => d.week_names[w] || `Week ${w}`;
+/** The first page: the week's games, one game's graphs, and how good the predictions are. */
+function scoresPage(d) {
+  const name = `${league === "nfl" ? "NFL" : "SEC Football"} Score Predictor`;
+  if (!d.record) return [title(`${name}, ${d.week_names[d.schedule_week ?? d.week]}, ${d.season}`), modelLine(d), scheduleSection(d)];
+  const { week, games } = weekShown(d);
+  const open = games.find(g => g.game_id === picked[league]) || games.find(g => !started(g)) || games[0];
   return [
-    h("header", null, h("h1", null, `${league === "nfl" ? "NFL" : "SEC Football"} Predictions for ${label(shown)}, ${d.season}`),
-      h("p", null, "StockPig"), h("p.small", null, day(Date.parse(data.created), { dateStyle: "long" }))),
-    d.replay ? h("p.note", null, `A replay: this looks at the season as it stood before ${label(d.week)}.`) : "",
-    abstract(d, choice, plan, shown),
-    section("Predicted scores",
-      h("div.choices", null, select("Week", shown, weeks.map(w => [w, label(w)]), w => { chosenWeek[league] = w; openGame = null; draw(); })),
-      gamesTable(d, shown)),
-    planSection(d, choice, plan), rankingSection(d) || "", accuracySection(d), methodSection(d), timesSection(d, plan),
+    title(`${name}, ${d.week_names[games.length ? week : d.week]}, ${d.season}`), games.length > 0 && abstract(d, week, games), modelLine(d),
+    section("This week's games", games.length ? [noGames(d, week), gamesTable(d, games, open)] : h("p", null, "No more games are listed this season.")),
+    open && h("div", { id: "graphs" }, section("Point distributions",
+      h("div.choices", null, select("Game", games.indexOf(open), games.map((g, i) => [i, `${fullName(d, g.away)} ${g.neutral ? "vs" : "at"} ${fullName(d, g.home)}`]), i => { picked[league] = games[i].game_id; draw(); })),
+      detail(d, open))),
+    accuracySection(d), methodSection(d),
+  ].filter(Boolean);
+}
+
+/** The survival report, as a list of parts. */
+function report(d) {
+  const name = `${league === "nfl" ? "NFL" : "SEC Football"} Survival Report for ${d.week_names[d.week]}, ${d.season}`;
+  if (!d.record) return [title(name), modelLine(d)];
+  const choice = loadChoice(league), plan = choice.weeks.length ? makePlan(d, choice) : null, now = plan?.season?.weeks[0], week = w => d.week_names[w] || `Week ${w}`;
+  return [
+    title(name),
+    now && h("div.abstract", null, h("b", null, "Abstract"), `For the pick'em, take ${listed(now.picks.map(p => fullName(d, p.team_id)))} in ${week(now.week)}: the best plan survives to ${week(choice.rules.last_week)} with probability ${percent(plan.season.survival, 1)}.`),
+    modelLine(d), planSection(d, choice, plan), picksSection(d, plan), planMethod(plan),
+  ].filter(Boolean);
+}
+
+// ---------------------------------------------------------------- team rankings
+
+const compare = { nfl: 0, college: 0 }, order = { nfl: 0, college: 0 };
+const ORDERS = ["Model rank", "Actual rank", "Biggest disagreement", "Team"];
+const move = places => places === null ? "" : places === 0 ? "same" : `${places > 0 ? "\u25b2" : "\u25bc"} ${Math.abs(places)}`;
+const plainly = r => (r >= .9 ? "almost the same order" : r >= .7 ? "a similar order" : r >= .4 ? "a loosely similar order" : r > -.4 ? "little in common" : "close to opposite orders");
+
+function rankingsPage(d) {
+  if (!d.record) return [title(`${league === "nfl" ? "NFL" : "SEC"} Team Rankings`), modelLine(d)];
+  const { rows, yardsticks, columns, notes } = d.rankings, week = d.week_names[d.week], group = league === "nfl" ? "32 NFL teams" : "16 SEC teams";
+  const chosen = Math.min(compare[league], yardsticks.length - 1), yardstick = yardsticks[chosen], first = Object.keys(columns)[0];
+  const all = rows.map(row => {
+    const actual = yardstick.places[row.team];
+    return { ...row, name: teamName(d, row.team), actual, difference: actual === null ? null : actual - row.rank };
+  });
+  const last = x => x === null ? Infinity : x, size = row => row.difference === null ? -1 : Math.abs(row.difference);
+  const byName = (a, b) => a.name < b.name ? -1 : 1, minus = (a, b) => a === b ? 0 : a - b;
+  const sorts = [
+    (a, b) => a.rank - b.rank || byName(a, b), (a, b) => minus(last(a.actual), last(b.actual)) || a.rank - b.rank,
+    (a, b) => size(b) - size(a) || a.rank - b.rank, byName,
+  ];
+  const far = [...all].sort(sorts[2])[0], top = [...all].sort(sorts[0])[0], r = yardstick.agreement;
+  const said = r === null ? `There is nothing to compare with yet: no ${yardstick.where} for this week.`
+    : `The rank correlation with the ${yardstick.where} is ${fixed(r, 2)}, ${plainly(r)}.`
+      + (far.difference ? ` The biggest disagreement is ${far.name}, ${plural(Math.abs(far.difference), "place")} ${far.difference > 0 ? "higher" : "lower"} in the model.` : "");
+  const body = [];
+  for (const row of all.sort(sorts[order[league]])) {
+    const open = openTeam === row.team, toggle = () => { openTeam = open ? null : row.team; draw(); };
+    body.push(h("tr.open-me", { onclick: toggle },
+      h("td.num", null, String(row.rank)),
+      h("td", null, h("button", { "aria-expanded": String(open), onclick: e => { e.stopPropagation(); toggle(); } }, league === "nfl" ? row.name.split(" ").at(-1) : row.name)),
+      h("td.num", null, signed(row.margin)), h("td.num", null, yardstick.shown[row.team]), h("td.num", null, move(row.difference)), h("td.num", null, columns[first][row.team])));
+    if (open) body.push(teamDetail(d, row));
+  }
+  return [
+    title(`${league === "nfl" ? "NFL" : "SEC"} Team Rankings entering ${week}, ${d.season}`),
+    h("div.abstract", null, h("b", null, "Abstract"), `We rank the ${group} by the scores our model predicts between them, using only games before ${week}. The top team is ${top.name}. ${said}`),
+    modelLine(d),
+    section("The model beside the actual ranking",
+      h("div.choices", null, h("div.row", null,
+        select("Compare with", chosen, yardsticks.map((y, i) => [i, y.name]), i => { compare[league] = i; draw(); }),
+        select("Sort by", order[league], ORDERS.map((name, i) => [i, name]), i => { order[league] = i; draw(); }))),
+      table(`The model's order beside the ${yardstick.where}. Net is the average predicted points scored minus allowed against every other team. \u25b2 means the model ranks the team higher. ${league === "college" ? "The record is in SEC games. " : ""}Tap a team for the numbers behind it.`,
+        ["Model", "Team", "Net", "Actual", "Diff.", "Record"], body, { words: [1], numbers: [0], tight: true }),
+      h("p", null, said, r !== null && " 1 would be the same order, 0 no relation and \u22121 the reverse."),
+      h("p.small", null, yardstick.note, notes.map(note => " " + note))),
+    section("Method",
+      prose("p", `The trained score model predicts every pairing of the ${group} twice, once at each team's home, from both teams' numbers entering the week. With $\\hat{s}_{ij}$ the points team $i$ is predicted to score on team $j$, averaged over the two venues:`),
+      math(`O_i = \\frac{1}{${rows.length - 1}} \\sum_{j \\ne i} \\hat{s}_{ij}, \\quad D_i = \\frac{1}{${rows.length - 1}} \\sum_{j \\ne i} \\hat{s}_{ji}`, true),
+      math("M_i = O_i - D_i", true),
+      prose("p", "The offence rank orders $O_i$ from the highest, the defence rank $D_i$ from the lowest, and the model rank $M_i$ from the highest. "
+        + (league === "nfl" ? "Recent games count most in the team numbers, so a team can rank well above a record it earned early in the season."
+          : "The team numbers aren't adjusted for the strength of past opponents, so a team with an easy recent schedule can rank too high."))),
   ];
 }
 
+const signed = x => (x > 0 ? "+" : "") + fixed(x, 1);
+
+function teamDetail(d, row) {
+  const { columns, counts, rows } = d.rankings, of = rows.length;
+  const small = (heads, body) => h("div.scroll", null, h("table", null,
+    h("thead", null, h("tr", null, heads.map((x, i) => h(i ? "th.num" : "th", null, x)))),
+    h("tbody", null, body.map(cells => h("tr", null, cells.map((x, i) => h(i ? "td.num" : "td", null, x)))))));
+  return h("tr.detail", null, h("td", { colspan: 6 },
+    h("p", null, `Predicted to score ${fixed(row.scored, 1)} (offence rank ${row.offence_rank}), allow ${fixed(row.allowed, 1)} (defence rank ${row.defence_rank}) and beat ${row.beats} of ${of - 1} opponents. `
+      + Object.entries(columns).map(([name, values]) => `${name}: ${values[row.team]}`).join("; ") + "."),
+    h("details", null, h("summary", null, "Predicted score against each opponent"),
+      small(["Opponent, in the model's order", "Scores", "Allows"], [...rows].filter(other => other.team !== row.team).sort((a, b) => a.rank - b.rank)
+        .map(other => [`${other.rank}. ${teamName(d, other.team)}`, ...row.against[other.team].map(x => fixed(x, 1))])),
+      h("p.small", null, "The average of a game at each team's home.")),
+    h("details", null, h("summary", null, "The numbers the model reads"),
+      small(["Input", "Value", "Rank", "Pct."], [...Object.keys(counts.offence), ...Object.keys(counts.defence)].map(name => {
+        const { value, rank, percentile } = row.inputs[name];
+        return [d.labels[name], fixed(value, Math.abs(value) >= 10 ? 1 : 3), String(rank), fixed(percentile, 0)];
+      })),
+      h("p.small", null, `Rank and percentile are among the ${of} teams; 100 is best. They explain the predictions but don't set the rank.`))));
+}
+
+// ---------------------------------------------------------------- drawing
+
+const APPEARANCES = [["phone", "Match phone"], ["light", "Light"], ["dark", "Dark"]];
+
+/** The look of the app, and each league's model and training. */
+function settingsPage() {
+  const chosen = phone ? phone.appearance() : "phone";
+  return [
+    h("header", null, h("h1", null, "Settings")),
+    h("section", null, h("h2", { id: "appearance" }, "Appearance"),
+      h("div", { role: "radiogroup", "aria-labelledby": "appearance" }, APPEARANCES.map(([value, name]) => h("label.choice", null,
+        h("input", { type: "radio", name: "appearance", value, checked: value === chosen, onchange: () => phone?.setAppearance(value) }), name)))),
+    Object.keys(LEAGUES).map(name => h("section.league", { id: "settings-" + name }, h("h2", null, `${LEAGUES[name]} model and training`),
+      state[name].problem && h("p.note", null, state[name].problem),
+      reports[name] ? modelBox(name, reports[name]) : [state[name].loading && h("p", null, "Loading\u2026"), checkedLine(name)])),
+    h("p.small", null, "Pick'em settings are in each league's survival report."),
+  ].flat();
+}
+const jump = y => window.scrollTo({ top: y, behavior: "instant" });
+/** Opens Settings, at one league's part if asked. The league and page underneath stay as they are. */
+function openSettings(name = null) {
+  if (!inSettings) leftAt = window.scrollY;
+  inSettings = true; draw(); jump(0);
+  if (name) document.getElementById("settings-" + name)?.scrollIntoView({ block: "start", behavior: "instant" });
+}
+function closeSettings() { inSettings = false; draw(); jump(leftAt); }
+
+const VIEWS = { scores: ["Score Predictor", scoresPage], rankings: ["Team rankings", rankingsPage], report: ["Survival report", report] };
+function show(name) { view = name; openTeam = null; draw(); window.scrollTo({ top: 0, behavior: "instant" }); }
+const pages = () => h("div.pages", { role: "tablist", "aria-label": "Page" },
+  Object.entries(VIEWS).map(([name, [text]]) => h("button", { role: "tab", "aria-selected": String(view === name), onclick: () => show(name) }, text)));
+
 function draw() {
-  for (const name of Object.keys(LEAGUES)) document.getElementById("tab-" + name).setAttribute("aria-selected", String(name === league));
-  const d = data && data[league], y = window.scrollY;
-  paper.replaceChildren(...(d ? page(d) : [
-    h("header", null, h("h1", null, `${LEAGUES[league]} predictions`)),
-    h("p", null, phone && !phone.canUpdate() ? "There is no data for this league in the app yet." : "There is no data yet. It loads by itself when the phone is online."),
-    h("p.small", { id: "checked" }, checkedText())]));
+  for (const name of Object.keys(LEAGUES)) document.getElementById("tab-" + name).setAttribute("aria-current", name === league ? "page" : "false");
+  document.getElementById("gear").setAttribute("aria-pressed", String(inSettings));
+  const d = reports[league], now = state[league], y = window.scrollY;
+  table.count = section.count = figure.count = 0;
+  let parts;
+  try {
+    parts = inSettings ? settingsPage() : d ? VIEWS[view][1](d) : [
+      h("header", null, h("h1", null, `${LEAGUES[league]} predictions`)),
+      h("p", null, now.loading ? "Working out the report\u2026" : now.problem),
+      h("p.small", { id: "checked-" + league }, checkedText(league))];
+  } catch (error) {
+    console.error(error);
+    parts = [h("h1", null, LEAGUES[league]), h("p", null, "This page couldn't be drawn."), h("p.small", null, String(error.message || error))];
+  }
+  if (d && now.problem && !inSettings) parts.splice(1, 0, h("p.note", null, now.problem));
+  paper.replaceChildren(...parts);
   window.scrollTo({ top: y, behavior: "instant" });
   waitForKickoff(d);
 }
@@ -559,8 +862,8 @@ function draw() {
 /** Draw again when the next game starts, so it can't be picked any more. Uses no network. */
 function waitForKickoff(d) {
   clearTimeout(waitForKickoff.timer);
-  if (!d || d.replay) return;
-  const next = Math.min(...d.games.filter(g => g.kickoff && !started(d, g)).map(g => Date.parse(g.kickoff)));
+  if (!d?.games) return;
+  const next = Math.min(...d.games.filter(g => g.kickoff && !started(g)).map(g => Date.parse(g.kickoff)));
   // Looking again at least hourly also covers a phone clock that is changed.
   if (next < Infinity) waitForKickoff.timer = setTimeout(draw, Math.min(Math.max(next - Date.now(), 0) + 50, 3_600_000));
 }
@@ -570,25 +873,25 @@ function waitForKickoff(d) {
 async function start() {
   for (const name of Object.keys(LEAGUES)) {
     document.getElementById("tab-" + name).addEventListener("click", () => {
+      if (inSettings && league === name) return closeSettings();
+      inSettings = false;
       if (league === name) return window.scrollTo({ top: 0 });
-      league = name; openGame = null; localStorage.setItem("league", name); draw(); window.scrollTo({ top: 0, behavior: "instant" });
+      league = name; openTeam = null; localStorage.setItem("league", name); draw(); window.scrollTo({ top: 0, behavior: "instant" });
     });
   }
+  document.getElementById("gear").addEventListener("click", () => inSettings ? closeSettings() : openSettings());
   if (localStorage.getItem("league") === "college") league = "college";
+  draw();
   try {
-    const read = async () => phone ? phone.savedData() : (await fetch("week.json")).text();
     await startEngine();
-    for (const source of [read, async () => phone && phone.starterData()]) {
-      try {
-        adopt(JSON.parse(await source()));
-        break;
-      } catch (error) { console.warn(error); }
-    }
-    draw();
+    startBrain();
   } catch (error) {
     console.error(error);
     paper.replaceChildren(h("h1", null, "StockPig"), h("p", null, "The app couldn't start. Updating Android System WebView in the Play Store usually fixes this."), h("p.small", null, String(error.message || error)));
+    return;
   }
-  phone?.pageReady();
+  await load(league);
+  await load(league === "nfl" ? "college" : "nfl");
+  refreshAll();
 }
 start();

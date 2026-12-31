@@ -93,7 +93,7 @@ def _one_at_a_time(data_path: Path):
         yield
 
 
-def _wait_after(error: Exception, failures: int) -> float:
+def _wait_after(error: Exception, failures: int, usual: float = CHECK_SECONDS) -> float:
     """Seconds to leave the server alone after a failed check."""
     asked = 0.0
     if isinstance(error, urllib.error.HTTPError):
@@ -103,7 +103,7 @@ def _wait_after(error: Exception, failures: int) -> float:
         # Polars does the download and only names the status in its message. Anything
         # else, such as being offline, isn't the server refusing.
         refused = re.search(r"\b(403|429|5\d\d)\b", str(error)) is not None
-    wait = min(CHECK_SECONDS * 2 ** min(failures, 10), LONGEST_WAIT) if refused else CHECK_SECONDS
+    wait = min(usual * 2 ** min(failures, 10), max(LONGEST_WAIT, usual)) if refused else usual
     return max(wait, min(asked, 24 * 3600))
 
 

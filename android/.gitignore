@@ -3,4 +3,5 @@ build/
 local.properties
 *.jks
 *.keystore
-/starter/
+# Made by make_pack.mjs
+/pack/

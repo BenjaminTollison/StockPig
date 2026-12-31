@@ -232,7 +232,9 @@ def recommendation_table(plan: list[tuple[int, tuple]], probabilities: pd.DataFr
     """Each week's picks and the running chance of having survived."""
     rows = []
     cumulative = 1.0
-    lookup = probabilities.set_index(["week", "team_id"], drop=False)
+    # A team can have two games in one week: the plan means the better one.
+    lookup = probabilities.sort_values(["win_probability", "team"], ascending=[False, True])
+    lookup = lookup.drop_duplicates(["week", "team_id"]).set_index(["week", "team_id"], drop=False)
     for week, team_ids in plan:
         selected = [lookup.loc[(week, team_id)] for team_id in team_ids]
         chance = float(np.prod([float(row["win_probability"]) for row in selected]))

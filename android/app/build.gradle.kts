@@ -2,14 +2,16 @@ plugins {
     id("com.android.application")
 }
 
-// The planner is built once, in blood/. The starter data file is optional: without it the app
-// opens empty and waits for its first download. Make one with
-//     uv run python phone_data.py android/starter/week.json
+// The calculations are built once, in blood/. The pack holds the seasons so far, already added up.
+// It isn't in git; make it from the desktop's downloads with
+//     node android/make_pack.mjs
 val generated = layout.buildDirectory.dir("generated/stockpig")
-val copyIn = tasks.register<Sync>("copyPlannerAndStarter") {
+val copyIn = tasks.register<Sync>("copyPlannerAndPack") {
     from(rootDir.parentFile.resolve("blood/stockpig.wasm"))
-    from(rootDir.resolve("starter")) { include("week.json") }
+    from(rootDir.resolve("pack")) { into("pack") }
     into(generated)
+    val index = rootDir.resolve("pack/index.json")
+    doFirst { require(index.exists()) { "Make the pack first: node android/make_pack.mjs" } }
 }
 
 android {
@@ -20,16 +22,8 @@ android {
         applicationId = "io.github.benjamintollison.stockpig"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
-        // Where new data files come from. Empty until publishing them has been approved:
-        // the app then never uses the network. Set it with -PstockpigDataUrl=https://...
-        val url = providers.gradleProperty("stockpigDataUrl").getOrElse("")
-        require(url.isEmpty() || url.startsWith("https://")) { "stockpigDataUrl must be an https address" }
-        buildConfigField("String", "DATA_URL", "\"$url\"")
-    }
-    buildFeatures {
-        buildConfig = true
+        versionCode = 4
+        versionName = "0.4.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

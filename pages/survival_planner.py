@@ -16,8 +16,8 @@ from college_page import (
     college_week,
     load_schedule_only,
     plan_table,
+    RANKING_CAPTION,
     ranking_table,
-    rankings,
     show_probabilities,
     untrained_week,
 )
@@ -28,6 +28,7 @@ from survival_plan import (
     TEAM_NAME_TO_ID,
     build_recommended_pick_score_charts,
     score_prediction_table,
+    sec_ranking_table,
     win_probability_table,
 )
 from training_box import training_box
@@ -229,7 +230,7 @@ def build_print_report(
     # With the last week as the goal, both plans are the same.
     same = goal_week == last_week
     tables = [
-        (rankings, f"The 16 SEC teams entering Week {week}. Scores are percentiles within the conference, averaged."),
+        (rankings, RANKING_CAPTION),
         (overall_recommendations, f"The best plan from Week {week} through Week {last_week}."),
         *([] if same else [(goal_recommendations, f"The best plan to survive through Week {goal_week}.")]),
         (score_predictions, f"Predicted scores for Week {week}."),
@@ -436,7 +437,7 @@ made = college_week(int(season), int(planning_start_week), settings)
 if made is None:
     untrained_week(int(season), int(planning_start_week), settings)
     st.stop()
-current_rankings = rankings(int(season), int(planning_start_week), settings)
+current_rankings = sec_ranking_table(made.ranked.table)
 bundle = made.bundle
 games = made.games[made.games["week"] <= rules.last_week]
 if not replay_mode:

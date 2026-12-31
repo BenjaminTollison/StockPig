@@ -1,10 +1,10 @@
 """Builds the Blood code.
 
-    python blood/build.py           # the phone app's planner: blood/stockpig.wasm
+    python blood/build.py           # the phone app's calculations: blood/stockpig.wasm
     python blood/build.py --check   # builds it again and fails if the committed file differs
     python blood/build.py --native  # this computer's library, which speeds up the NFL page
 
-Needs Blood 0.0.28 (workspace.blood pins it) and clang 16+, plus wasm-ld for the planner. Set
+Needs Blood 0.0.28 (workspace.blood pins it) and clang 16+, plus wasm-ld for the phone. Set
 BLOOD to the compiler's path if it isn't on PATH or in ~/.blood/bin. Another clang can produce
 different bytes from the same sources.
 """
@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 WASM = HERE / "stockpig.wasm"
 # Not in git: it only runs on the kind of computer that built it.
 LIBRARY = HERE / "build" / "libstockpig.so"
-PARTS = {WASM: ("planner", "web"), LIBRARY: ("stats", "native")}
+PARTS = {WASM: ("planner", "stats", "forest", "web"), LIBRARY: ("stats", "native")}
 
 
 def stamp(target: Path, built: bytes) -> str:

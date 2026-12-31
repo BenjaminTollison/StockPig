@@ -1,4 +1,4 @@
-"""The NFL week behind both NFL pages and the phone data file: fresh data, last trained model.
+"""The NFL week behind the NFL pages: fresh data, last trained model.
 
 No page code here.
 """
@@ -6,23 +6,19 @@ No page code here.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 import time
 
-import joblib
 import pandas as pd
 import polars as pl
 
+import held_out
 import nfl_data
 import nfl_model
+import rankings
 import training
 from training import NflTraining
 
-log = logging.getLogger(__name__)
-
 LEAGUE = "nfl"
-# Past weeks' held-out predictions, about 60 for one season and set of settings.
-KEEP_WEEKS = 600
 
 
 @dataclass
@@ -44,25 +40,6 @@ def load_plays(season: int, settings: NflTraining) -> pl.DataFrame:
     return nfl_data.load_plays(nfl_model.seasons_needed(season, settings))
 
 
-def _known_weeks() -> dict:
-    """Held-out predictions from earlier training. They can always be worked out again."""
-    try:
-        return joblib.load(training.MODELS_DIR / LEAGUE / "held_out.weeks")
-    except FileNotFoundError:
-        return {}
-    except Exception as error:  # A damaged pickle can raise nearly anything.
-        log.warning("Ignoring the unreadable held-out predictions (%s).", error)
-        return {}
-
-
-def _keep_weeks(known: dict) -> None:
-    path = training.MODELS_DIR / LEAGUE / "held_out.weeks"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".new")
-    joblib.dump(dict(list(known.items())[-KEEP_WEEKS:]), temporary)
-    temporary.replace(path)
-
-
 def train(
     games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining,
     previous: training.Record | None = None, progress=None,
@@ -70,14 +47,8 @@ def train(
     """Train for this week and save the model. Only the Train button calls this."""
     start = time.perf_counter()
     prepared = nfl_model.prepare(games, plays, season, week, settings)
-    known = _known_weeks()
-    had = len(known)
-    try:
+    with held_out.Kept(LEAGUE) as known:
         trained = nfl_model.train(prepared, known, progress)
-    finally:
-        # Also when stopped partway: the finished weeks needn't be done again.
-        if len(known) > had:
-            _keep_weeks(known)
     model_row = trained.accuracy.iloc[0]
     last = trained.facts["to"]
     return training.save_model(
@@ -102,3 +73,11 @@ def make(
         changes=training.out_of_date(LEAGUE, record, settings, training.known_results(prepared.results())),
         stats_through=_through(prepared),
     )
+
+
+def rank(games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, record: training.Record) -> rankings.Ranked:
+    """The teams in a saved model's order entering a week it hasn't seen."""
+    if not training.may_predict(record, season, week, training.games_from(games, season, week)):
+        raise ValueError("This model has already seen results from this week.")
+    forest = training.load_model(LEAGUE, record).model
+    return rankings.nfl_ranked(games, plays, season, week, record.settings_of(LEAGUE), forest)

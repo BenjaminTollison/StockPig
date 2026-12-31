@@ -1,5 +1,6 @@
-// Runs the phone app's page without a browser: a tiny stand-in for the document, the real planner.
-// stdin: two-league data file. stdout: JSON results that test_phone_page.py checks.
+// Runs the phone app's page without a browser: a tiny stand-in for the document and for the
+// model's worker, with the real planner. stdin: {nfl, college} reports as model/brain.js makes them.
+// stdout: JSON results that test_phone_page.py checks.
 import fs from "node:fs";
 import vm from "node:vm";
 
@@ -10,88 +11,286 @@ class Element {
   constructor(tag) { this.tag = tag; this.attributes = {}; this.children = []; this.events = {}; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addEventListener(name, act) { this.events[name] = act; }
+  scrollIntoView() {}
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   get textContent() { return this.children.map(c => c instanceof Element ? c.textContent : String(c)).join(" "); }
   set textContent(value) { this.children = [value]; }
 }
 const find = (e, test) => !(e instanceof Element) ? null : test(e) ? e : e.children.map(c => find(c, test)).find(Boolean) || null;
+const settled = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
 
-async function open(saved, now, starter = null) {
-  const body = new Element("body"), store = new Map(), timers = new Map();
-  for (const id of ["paper", "tab-nfl", "tab-college"]) { const e = new Element("div"); e.setAttribute("id", id); body.append(e); }
-  let ready, clock = now, ids = 0;
-  const loaded = new Promise(done => { ready = done; });
+/** `answers` maps a question to its answer, an Error, or a function of the league and a progress reporter. */
+async function open(answers, now) {
+  const body = new Element("body"), store = new Map(), timers = new Map(), questions = [], busy = [], look = { now: "phone" };
+  for (const id of ["paper", "tab-nfl", "tab-college", "gear"]) { const e = new Element("div"); e.setAttribute("id", id); body.append(e); }
+  let clock = now, ids = 0;
   class Clock extends Date { static now() { return clock; } }
+  class Worker {
+    async postMessage({ id, name, args }) {
+      questions.push([name, ...args]);
+      try {
+        const answer = answers[name], reply = typeof answer === "function" ? await answer(args[0], (...progress) => this.onmessage({ data: { id, progress } })) : answer;
+        if (reply instanceof Error) throw reply;
+        this.onmessage({ data: { id, result: structuredClone(reply) } });
+      } catch (error) { this.onmessage({ data: { id, error: error.message } }); }
+    }
+  }
   const page = {
-    Element, Date: Clock, Intl, JSON, Math, Map, Set, WeakMap, WebAssembly, TextEncoder, TextDecoder, Uint8Array, performance, URL,
+    Element, Worker, Date: Clock, Intl, JSON, Math, Map, Set, WeakMap, WebAssembly, TextEncoder, TextDecoder, Uint8Array, performance, URL,
     console: { warn() {}, error() {} }, scrollY: 0, scrollTo() {},
-    document: { getElementById: id => find(body, e => e.attributes.id === id), createElement: t => new Element(t), createElementNS: (_, t) => new Element(t) },
+    document: { visibilityState: "visible", getElementById: id => find(body, e => e.attributes.id === id), createElement: t => new Element(t), createElementNS: (_, t) => new Element(t) },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
     katex: { render(tex, e) { e.append(tex); } },
     fetch: async () => ({ arrayBuffer: async () => fs.readFileSync(new URL("blood/stockpig.wasm", root)) }),
     setTimeout: (act, wait) => { timers.set(++ids, { act, at: clock + wait }); return ids; }, clearTimeout: id => timers.delete(id),
-    Phone: { savedData: () => saved, starterData: () => starter, canUpdate: () => true, pageReady: () => ready() },
+    Phone: { busy: on => busy.push(on), appearance: () => look.now, setAppearance: value => { look.now = value; } },
   };
   page.window = page;
   vm.runInNewContext(fs.readFileSync(new URL("android/app/src/main/assets/app.js", root), "utf8"), page);
-  await loaded;
+  const text = () => page.document.getElementById("paper").textContent.replace(/(win chances) [\d.]+ ms/g, "$1").replace(/ +/g, " ");
+  const press = async name => {
+    const button = find(page.document.getElementById("paper"), e => e.tag === "button" && e.textContent.trim() === name);
+    if (!button) return false;
+    button.events.click({ stopPropagation() {} });
+    await settled();
+    return true;
+  };
+  await new Promise(done => setTimeout(done, 50));
+  await settled();
+  const all = (e, test) => e instanceof Element ? [...(test(e) ? [e] : []), ...e.children.flatMap(c => all(c, test))] : [];
   return {
-    accept: d => page.accept(typeof d === "string" ? d : JSON.stringify(d)),
-    tab(name) { page.document.getElementById("tab-" + name).events.click(); return this.text(); },
-    // The planner's own run time differs at every draw.
-    text: () => page.document.getElementById("paper").textContent.replace(/(Blood on this phone) [\d.]+ ms/g, "$1"),
-    timers: () => timers.size,
-    pass(ms) { clock += ms; for (const [id, t] of [...timers]) if (t.at <= clock) { timers.delete(id); t.act(); } },
+    all: test => all(page.document.getElementById("paper"), test),
+    async choose(label, value) {
+      all(page.document.getElementById("paper"), e => e.tag === "label" && e.children[0] === label)[0].children[1].events.change({ target: { value: String(value) } });
+      await settled();
+    },
+    text, press, questions, busy, look, find: test => find(body, test), back: () => page.goBack(),
+    async gear() { page.document.getElementById("gear").events.click(); await settled(); return text(); },
+    bar: () => ["tab-nfl", "tab-college", "gear"].map(id => page.document.getElementById(id).attributes).map(a => a["aria-current"] ?? a["aria-pressed"]),
+    async tab(name) { page.document.getElementById("tab-" + name).events.click(); await settled(); return text(); },
+    async pass(ms) { clock += ms; for (const [id, t] of [...timers]) if (t.at <= clock) { timers.delete(id); t.act(); } await settled(); },
   };
 }
 
-const copy = x => structuredClone(x), now = Date.parse("2026-12-31T12:00:00Z"), good = JSON.stringify(file), results = {};
+const now = Date.parse("2026-12-31T12:00:00Z"), results = {};
+const quiet = { changed: false, problem: null, checked: now }, report = league => file[league];
+const usual = { report, refresh: quiet, saveSettings: null, stop: null, estimate: { weeks: 0, seconds: 2 }, train: { seconds: 2 } };
 
-// Every field that is taken away from either league must stop the whole file.
-const app = await open(good, now), before = { nfl: app.tab("nfl"), college: app.tab("college") };
-results.first = before;
-results.accepted_damage = [];
-for (const seen of ["nfl", "college"]) {
-  app.tab(seen);
-  for (const league of ["nfl", "college"]) {
-    const optional = ["others", "all_errors", "published"];
-    const cuts = Object.keys(file[league]).filter(k => !optional.includes(k)).map(k => d => { delete d[league][k]; return k; });
-    for (const part of ["model", "rules", "training"]) {
-      for (const k of Object.keys(file[league][part]).filter(k => !["settings", "trained_at"].includes(k))) cuts.push(d => { delete d[league][part][k]; return `${part}.${k}`; });
-    }
-    for (const list of ["games", "teams", "accuracy"]) {
-      for (const k of Object.keys(file[league][list][0]).filter(k => !k.startsWith("Margin") && !k.startsWith("Higher"))) cuts.push(d => { delete d[league][list].at(-1)[k]; return `${list}.${k}`; });
-    }
-    for (const cut of cuts) {
-      const d = copy(file); d.nfl.season = d.college.season = 2030; const what = cut(d);
-      if (app.accept(d) !== null) results.accepted_damage.push(`${league}.${what}, seen from ${seen}`);
-    }
-  }
+// Both leagues, every page, and going back.
+const app = await open(usual, now);
+results.nfl = app.text();
+results.order = app.all(e => e.attributes.role === "tab").map(e => e.textContent);
+results.college = await app.tab("college");
+await app.press("Team rankings");
+results.sec_ranking = app.text();
+await app.press("Survival report");
+results.sec_report = app.text();
+await app.tab("nfl");
+results.nfl_report = app.text();
+await app.press("Team rankings");
+results.nfl_ranking = app.text();
+results.back = [app.back(), app.text() === results.nfl, app.back()];
+// Checks for new results come back every five minutes and never train.
+await app.pass(6 * 60_000);
+results.asked = app.questions.map(([name]) => name);
+
+// Without a model there is a schedule and a button, and the rankings page says why it is empty.
+const bare = Object.fromEntries(Object.entries(file).map(([name, d]) => [name, { ...d, record: undefined, games: undefined, rankings: null }]));
+let trained = false;
+const steps = [];
+const first = await open({
+  ...usual, report: league => (trained ? file : bare)[league], estimate: { weeks: 60, seconds: 80 },
+  train: async (league, progress) => {
+    progress(5, 61);
+    steps.push(first.text());
+    await first.gear();
+    steps.push(first.text());
+    await first.gear();
+    trained = true;
+    return { seconds: 80 };
+  },
+}, now);
+results.untrained = first.text();
+await first.press("Team rankings");
+results.untrained_ranking = first.text();
+await first.press("Survival report");
+results.untrained_report = first.text();
+await first.press("Train it in Settings");
+await first.press("Train");
+results.offer = [first.text(), first.questions.filter(([name]) => name === "train").length];
+await first.press("Start");
+for (let i = 0; i < 5; i++) await settled();
+results.progress = steps;
+results.after = [first.text(), await first.gear(), first.busy];
+
+// A stopped or failed run says that the model in use is unchanged.
+const stopped = await open({ ...usual, train: new Error("Stopped.") }, now);
+await stopped.gear();
+await stopped.press("Train");
+const failed = await open({ ...usual, train: new Error("The phone doesn't have enough free memory for this.") }, now);
+await failed.gear();
+await failed.press("Train");
+results.stopped = [stopped.text(), failed.text(), failed.busy, await failed.gear()];
+
+// Stop while the time is still being worked out: nothing starts and no time is offered.
+results.early = [];
+for (const [weeks, takes] of [[0, 2], [60, 80]]) {
+  let answer;
+  const early = await open({ ...usual, estimate: () => new Promise(done => { answer = done; }) }, now);
+  await early.gear();
+  await early.press("Train");
+  await early.press("Stop");
+  answer({ weeks, seconds: takes });
+  await settled();
+  results.early.push([early.questions.some(([name]) => name === "train"), early.busy.includes(true), early.text().includes("This will take"),
+    early.text().includes("Training stopped. The model in use hasn't changed"), await early.press("Train")]);
 }
-results.unchanged = app.tab("nfl") === before.nfl && app.tab("college") === before.college;
 
-// A league missing from a new file keeps its old data.
-const half = copy(file); half.nfl = null; half.college.season = 2031;
-const kept = JSON.parse(app.accept(half));
-results.half = [kept.nfl.season, kept.college.season, app.tab("nfl").includes("2026"), app.tab("college").includes("2031")];
+// The sentence about the last training agrees with the figures in it.
+results.compared = [];
+for (const [before, after] of [[7.484, 7.476], [7.486, 7.484], [7.2, 7.5]]) {
+  const d = structuredClone(file.nfl);
+  d.record.previous = { settings: d.settings, accuracy: { ...d.record.accuracy, MAE: before } };
+  d.record.accuracy.MAE = after;
+  results.compared.push(/The last training .*? (?:points|now)\./.exec(await (await open({ ...usual, report: league => league === "nfl" ? d : file[league] }, now)).gear())?.[0]);
+}
 
-// A damaged saved file falls back to the packed one; with neither, the page still opens.
-results.fallback = (await open("{", now, good)).text() === (await open(good, now)).text();
-results.empty = (await open(null, now)).text();
+// The app's settings open from either league, change the look at once and close again.
+const own = await open(usual, now);
+await own.press("Team rankings");
+const reported = own.text(), bars = [own.bar()], page = await own.gear(), dark = own.find(e => e.tag === "input" && e.attributes.value === "dark");
+const before = own.find(e => "checked" in e.attributes).attributes.value;
+dark.events.change();
+bars.push(own.bar());
+results.settings = [page, before, own.look.now, own.back(), own.text() === reported, (await own.gear()) === page, (await own.gear()) === reported,
+  (await own.gear()) === page, (await own.tab("nfl")) === reported, (await own.gear()) === page, (await own.tab("college")).includes("SEC Team Rankings")];
+await own.gear();
+results.bars = [...bars, own.bar()];
+
+// The league pages say when training matters, and nothing about it otherwise.
+const changed = structuredClone(file);
+changed.nfl.changes = ["Settings changed since you trained."];
+changed.nfl.settings = { ...changed.nfl.settings, history_games: 20 };
+changed.college.changes = ["New results since you trained: 3 games."];
+const stale = await open({ ...usual, report: league => changed[league] }, now);
+results.stale = [stale.text(), await stale.tab("college")];
+
+// While one league trains, the other's button waits.
+let finish;
+const both = await open({ ...usual, train: () => new Promise(done => { finish = done; }) }, now);
+await both.gear();
+await both.press("Train");
+const trainButton = () => both.all(e => e.tag === "button" && e.textContent.trim() === "Train").at(-1).attributes;
+results.waiting = ["disabled" in trainButton(), both.text().includes("NFL is training now"), !(await both.gear()).includes("NFL is training now"), both.text().includes("A new model is being trained")];
+await both.gear();
+finish({ seconds: 2 });
+await settled();
+results.waiting.push("disabled" in trainButton());
+
+// Reads of what the phone keeps can fail: always, for a piece damaged when the power went, or for a moment.
+const later = answer => { const request = {}; setTimeout(() => answer(request)); return request; };
+const good = (request, value) => { request.result = value; request.onsuccess(); };
+const saved = { files: { "college-plays-2025": { version: 0, rows: [1, 2] } }, held: {}, models: { a: "first", bad: "second", c: "third" }, settings: { nfl: { history_games: 12, half_life_games: 10, train_seasons: 5 } } };
+const failures = { bad: Infinity };
+const kinds = name => ({
+  getAllKeys: () => later(request => good(request, Object.keys(saved[name]))),
+  put: (value, key) => { saved[name][key] = value; },
+  get: key => later(request => failures[key]-- > 0 ? (request.error = new Error("Failed to read"), request.onerror()) : good(request, saved[name][key])),
+});
+globalThis.indexedDB = { open: () => later(request => good(request, {
+  transaction() { const change = { objectStore: kinds }; setTimeout(() => change.oncomplete?.()); return change; },
+})) };
+globalThis.postMessage = () => {};
+globalThis.onmessage = null;
+const wasm = fs.readFileSync(new URL("blood/stockpig.wasm", root));
+globalThis.fetch = async path => ({ arrayBuffer: async () => wasm, json: async () => String(path).endsWith("index.json") ? { files: ["college-plays-2023"] } : {} });
+const model = new URL("android/app/src/main/assets/model/", root), store = await import(new URL("store.js", model)), brain = await import(new URL("brain.js", model));
+await new Promise(done => setTimeout(done, 100));
+saved.files["college-plays-2025"].version = Number(/VERSION = (\d+)/.exec(fs.readFileSync(new URL("brain.js", model), "utf8"))[1]);
+results.unreadable = [await store.all("models"), await store.get("models", "bad").catch(problem => problem instanceof store.Unreadable), await store.get("models", "none") ?? null];
+// Once is made good by trying again; for longer, it is said and nothing is remembered as missing.
+failures.nfl = 1;
+results.moment = [await brain.settingsOf("nfl")];
+failures.nfl = 3;
+results.moment.push(await brain.settingsOf("nfl"), await brain.settingsOf("nfl"));
+failures["college-plays-2025"] = 3;
+results.rows = [await brain.rowsOf("college-plays-2025"), (await brain.rowsOf("college-plays-2025"))?.rows ?? null];
+// A fresh download makes good a copy that can't be read, without a restart.
+const plays = "college-plays-2024", ports = [], known = () => brain.anyUnread([plays]);
+failures[plays] = Infinity;
+saved.files[plays] = { version: 1, rows: [1] };
+globalThis.postMessage = ({ hire, port }) => { if (hire) { ports.push(port); port.onmessage = ({ data: { id } }) => port.postMessage({ id, result: [[7]] }); } };
+globalThis.fetch = async () => ({ json: async () => ({ state: "ok", etag: "new", size: 9, checked: 1 }) });
+results.recovered = [await brain.rowsOf(plays), known()];
+const said = { changed: false, problem: null, checked: 0 };
+await brain.update("college", plays, false, said);
+results.recovered.push(said.changed, said.problem, (await brain.rowsOf(plays)).rows, known());
+// So does the copy shipped with the app, once the server says it is the current one, even if it was asked today.
+const shipped = "college-plays-2023";
+failures[shipped] = Infinity;
+saved.files[shipped] = { version: 1, rows: [1] };
+saved.settings["looked-" + shipped] = Date.now();
+globalThis.fetch = async path => ({ json: async () => String(path).startsWith("../pack/") ? { etag: "same", rows: [[8]] } : { state: "ok", etag: "same", size: 9, checked: 1 } });
+results.confirmed = [(await brain.rowsOf(shipped)).rows, brain.anyUnread([shipped])];
+await brain.update("college", shipped, true, said);
+results.confirmed.push(brain.anyUnread([shipped]), (await brain.rowsOf(shipped)).rows, saved.files[shipped]);
+ports.forEach(port => port.close());
+const lost = structuredClone(file);
+lost.nfl.settings_lost = true;
+results.lost = await (await open({ ...usual, report: league => lost[league] }, now)).gear();
+
+// One game's graphs: picked from the list box or the table, and kept while the app is open.
+const game = await open(usual, now), shownGame = () => game.all(e => e.tag === "b" && / at Team/.test(e.textContent))[0]?.textContent.trim();
+const figures = () => game.all(e => e.tag === "svg" && /^Chance of each/.test(e.attributes["aria-label"])).map(e => e.attributes["aria-label"]);
+results.graphs = [shownGame(), figures()];
+await game.choose("Game", 1);
+results.graphs.push(shownGame());
+await game.press("Team rankings");
+await game.press("Score Predictor");
+results.graphs.push(shownGame());
+await game.tab("college");
+await game.tab("nfl");
+results.graphs.push(shownGame());
+game.all(e => e.tag === "button" && /^Graphs for/.test(e.attributes["aria-label"] || ""))[0].events.click({ stopPropagation() {} });
+results.graphs.push(shownGame());
+// The bars of each graph, from the table under it, add up to the whole, and the margin's to the win chance.
+const bar = e => e.tag === "rect" && /-fill$/.test(e.attributes.class || "");
+results.heights = game.all(e => e.tag === "svg" && /^Chance of each/.test(e.attributes["aria-label"])).map(svg => {
+  const rects = svg.children.filter(e => e instanceof Element && bar(e)), sum = name => rects.filter(e => e.attributes.class === name).reduce((n, e) => n + +e.attributes.height, 0);
+  return ["away-fill", "tie-fill", "home-fill"].map(sum);
+});
+results.game = game.text();
+
+// A finished game shows its final score; a week without games gives way to the next that has some.
+const over = structuredClone(file), gap = structuredClone(file);
+over.nfl.games[0].final = [31, 10];
+results.over = (await open({ ...usual, report: league => over[league] }, now)).text();
+gap.college.games = gap.college.games.filter(g => g.week === 18);
+const later_week = await open({ ...usual, report: league => gap[league] }, now);
+results.gap = await later_week.tab("college");
+gap.college.games = [];
+results.none = await (await open({ ...usual, report: league => gap[league] }, now)).tab("college");
+
+// Offline: the last good copy stays and says so.
+const alone = await open({ ...usual, refresh: { changed: false, problem: "no connection", checked: 0 } }, now);
+results.offline = [alone.text(), await alone.gear()];
+results.damaged = (await open({ ...usual, report: new Error("There is no schedule yet.") }, now)).text();
 
 // Kickoff passes while the page stays open.
-const soon = copy(file);
+const soon = structuredClone(file);
 for (const g of soon.nfl.games) { g.final = null; g.kickoff = new Date(now + (g.week === soon.nfl.week ? 2000 : 7 * 86400000)).toISOString(); }
-soon.nfl.replay = false;
-const live = await open(JSON.stringify(soon), now), plan = () => /For the pick'em, take .*? in (Week \d+)/.exec(live.text())?.[1] ?? null;
-results.kickoff = [plan()]; live.pass(1000); results.kickoff.push(plan()); live.pass(1100); results.kickoff.push(plan(), live.timers());
-soon.nfl.replay = true;
-const replay = await open(JSON.stringify(soon), now); results.replay_timers = replay.timers();
+const live = await open({ ...usual, report: league => soon[league] }, now);
+await live.press("Survival report");
+const plan = () => /For the pick'em, take .*? in (Week \d+)/.exec(live.text())?.[1] ?? null;
+results.kickoff = [plan()]; await live.pass(1000); results.kickoff.push(plan()); await live.pass(1100); results.kickoff.push(plan());
 
 // A favourite that has never lost in the sample is still not certain.
-const sure = copy(file);
+const sure = structuredClone(file);
 for (const g of sure.nfl.games) g.expected = [900, 100];
-results.sure = (await open(JSON.stringify(sure), now)).text();
+const certain = await open({ ...usual, report: league => sure[league] }, now);
+results.sure = certain.text();
+await certain.press("Survival report");
+results.sure += certain.text();
 
 process.stdout.write(JSON.stringify(results));

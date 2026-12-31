@@ -1,6 +1,7 @@
 """Training happens only on request, and a saved model is only used where it is honest to."""
 
 import io
+import gc
 from pathlib import Path
 import re
 import sys
@@ -15,10 +16,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import cfb_data  # noqa: E402
 import college_report  # noqa: E402
+import espn_polls  # noqa: E402
+import held_out  # noqa: E402
 import nfl_data  # noqa: E402
 import nfl_model  # noqa: E402
 import nfl_report  # noqa: E402
-import phone_data  # noqa: E402
 import pickem  # noqa: E402
 import predictor_core_gpu  # noqa: E402
 import rating_data  # noqa: E402
@@ -34,8 +36,12 @@ class Folders(unittest.TestCase):
         self.folder = Path(folder.name)
         for module, name in ((training, "SETTINGS_DIR"), (training, "MODELS_DIR"), (pickem, "SETTINGS_DIR")):
             self.patch(module, name, self.folder / name.lower())
+        # Nothing here may ask ESPN.
+        self.patch(espn_polls, "FOLDER", self.folder / "espn")
+        self.patch(espn_polls, "refresh", mock.Mock())
         # A small forest: these tests are about when training happens, not how well it predicts.
         self.patch(nfl_model, "TREES", 4)
+        self.patch(predictor_core_gpu, "TREES", 4)
 
     def patch(self, target, name, value):
         patch = mock.patch.object(target, name, value)
@@ -157,6 +163,12 @@ class PageTests(Folders):
             for league, report in (("nfl", nfl_report), ("college", college_report))
         }
 
+    def tearDown(self):
+        # Each page keeps whole seasons in its caches.
+        import streamlit as st
+        st.cache_data.clear()
+        gc.collect()
+
     def open(self, page):
         import streamlit as st
         st.cache_data.clear()
@@ -185,7 +197,7 @@ class PageTests(Folders):
         self.press(app, button)
 
     def text(self, app):
-        return " ".join(x.value for x in (*app.markdown, *app.warning, *app.caption))
+        return " ".join(x.value for x in (*app.markdown, *app.warning, *app.info, *app.caption))
 
     def tables(self, app):
         """The ruled tables on a page, in order."""
@@ -263,18 +275,17 @@ class PageTests(Folders):
         page = self.open("survival_planner")
         self.choose(page, "Plan beginning with", 7)
         self.assertIn("No model has been trained for Week 7", self.text(page))
-        self.assertEqual(len(self.tables(page)[1]), 16)
+        self.assertEqual(len(self.tables(page)), 1)
         self.assertEqual(calls.call_count, 0)
         found, plan_season = [], pickem.optimize_plan
         with mock.patch.object(pickem, "optimize_plan", lambda *a, **k: found.append(plan_season(*a, **k)) or found[-1]):
             self.press(page, "Train")
         self.assertEqual(calls.call_count, 1)
-        self.assertEqual(round(found[0][0], 4), 0.4097)
+        shown = f"{found[0][0]:.1%}"
         plan = next(t for t in self.tables(page) if "Cumulative Survival" in t.columns)
-        self.assertEqual(plan["Cumulative Survival"].iloc[-1], "41.0%")
-        # The Citadel loses in every held-out outcome, which isn't proof that it can't win.
-        self.assertIn("over 99.9%", plan["Win Probability"].iloc[0])
-        self.assertTrue(any("survives through Week 13 with probability 41.0%" in x.proto.body for x in page.get("html")))
+        self.assertEqual(plan["Cumulative Survival"].iloc[-1], shown)
+        self.assertNotIn("100.0%", " ".join(plan["Win Probability"]))
+        self.assertTrue(any(f"survives through Week 13 with probability {shown}" in x.proto.body for x in page.get("html")))
 
         self.choose(page, "Goal survival week", 12)
         self.choose(page, "SEC teams used before replay Week 7", ["Georgia"])
@@ -289,28 +300,6 @@ class PageTests(Folders):
         self.assertEqual(calls.call_count, 1)
 
 
-    def test_the_phone_file_uses_the_last_trained_model_and_never_trains(self):
-        for make in (phone_data.nfl, phone_data.college):
-            with self.assertRaisesRegex(LookupError, "no model has been trained"):
-                make(2026, 7)
-        games = nfl_data.load_games(check=False)
-        settings = NflTraining(history_games=12)
-        nfl_report.train(games, nfl_report.load_plays(2026, settings), 2026, 6, settings)
-        data = predictor_core_gpu.load_college_data(2024, 2026, check=False)
-        college_report.train(data, 2026, 7, CollegeTraining())
-        nfl, college = phone_data.nfl(2026, 7), phone_data.college(2026, 7)
-        self.assertEqual([mocked.call_count for mocked in self.trained.values()], [1, 1])
-        self.assertTrue(nfl["training"]["line"].endswith("through 2026 Week 5"))
-        self.assertEqual(nfl["training"]["stats_through"], "2026 Week 6")
-        self.assertEqual(len(nfl["training"]["changes"]), 2)
-        self.assertEqual(nfl["model"]["history_games"], 12)
-        self.assertEqual(college["training"]["changes"], [])
-        self.assertEqual(college["model"]["scores"], 698)
-        for league, kind in ((nfl, str), (college, int)):
-            ids = [kind(team["id"]) for team in league["teams"]]
-            self.assertEqual(ids, sorted(ids))
-
-
     def test_a_moved_game_stops_the_model_everywhere(self):
         """A game's score was learned, then the schedule put the game into the week being predicted."""
         games = nfl_data.load_games(check=False)
@@ -323,7 +312,10 @@ class PageTests(Folders):
         with self.assertRaisesRegex(ValueError, "already seen"):
             nfl_report.make(moved, plays, 2026, 7, settings, seen)
         self.patch(nfl_data, "load_games", lambda check=True: moved)
-        self.assertEqual(phone_data.nfl(2026, 7)["training"]["trained_at"], safe.trained_at)
+        found = training.find_model("nfl", 2026, 7, settings, training.games_from(moved, 2026, 7))
+        self.assertEqual(found.trained_at, safe.trained_at)
+        with self.assertRaisesRegex(ValueError, "already seen"):
+            nfl_report.rank(moved, plays, 2026, 7, seen)
         page = self.open("nfl_scores")
         self.choose(page, "Week", 7)
         self.assertIn("through 2026 Week 4", self.text(page))
@@ -342,8 +334,43 @@ class PageTests(Folders):
         with self.assertRaisesRegex(ValueError, "already seen"):
             college_report.make(data, 2026, 7, college, record)
         self.patch(predictor_core_gpu, "load_schedule", with_move)
-        with self.assertRaisesRegex(LookupError, "no model has been trained"):
-            phone_data.college(2026, 7)
+        with self.assertRaisesRegex(ValueError, "already seen"):
+            college_report.rank(data, 2026, 7, record)
+
+    def test_rankings_use_the_trained_model_and_never_train(self):
+        nfl, college = self.open("nfl_ranking"), self.open("sec_ranking")
+        self.choose(college, "Entering", 7)
+        for page in (nfl, college):
+            self.assertIn("No model has been trained for", self.text(page))
+            self.assertEqual(self.tables(page), [])
+        self.assertEqual([mocked.call_count for mocked in self.trained.values()], [0, 0])
+
+        settings = NflTraining(history_games=12)
+        nfl_report.train(nfl_data.load_games(check=False), nfl_report.load_plays(2026, settings), 2026, 6, settings)
+        data = predictor_core_gpu.load_college_data(2024, 2026, check=False)
+        college_report.train(data, 2026, 7, CollegeTraining())
+        self.choose(nfl, "Entering", 7)
+        self.assertIn("The training settings have changed", self.text(nfl))
+        # The model has seen Week 5's results, so it can't rank the teams entering Week 5.
+        self.assertEqual(len(self.tables(nfl)[0]), 32)
+        self.choose(nfl, "Sort by", "Biggest disagreement")
+        moved = self.tables(nfl)[0]["Difference"].str.extract(r"(\d+)")[0].fillna(0).astype(int)
+        self.assertTrue(moved.is_monotonic_decreasing)
+        self.choose(nfl, "Entering", 5)
+        self.assertIn("No model has been trained for Week 5", self.text(nfl))
+
+        self.choose(college, "Entering", 8)
+        self.choose(college, "Entering", 7)
+        table = self.tables(college)[0]
+        self.assertEqual((len(table), sorted(table["Model rank"])[0]), (16, 1))
+        self.assertNotIn("training settings have changed", self.text(college))
+        self.assertIn("There is no AP poll on file", self.text(college))
+        # The survival report shows the same order.
+        planner = self.open("survival_planner")
+        self.choose(planner, "Plan beginning with", 7)
+        shown = self.tables(planner)[0]
+        self.assertEqual(shown["Team"].tolist(), table.sort_values(["Model rank", "Team"])["Team"].tolist())
+        self.assertEqual([mocked.call_count for mocked in self.trained.values()], [1, 1])
 
     def test_stopping_nfl_training_saves_no_model_but_keeps_finished_weeks(self):
         def stop(done, total):
@@ -355,10 +382,11 @@ class PageTests(Folders):
         with self.assertRaises(KeyboardInterrupt):
             nfl_report.train(games, plays, 2026, 5, settings, progress=stop)
         self.assertEqual(training._records("nfl"), [])
-        self.assertEqual(len(nfl_report._known_weeks()), 2)
+        with held_out.Kept("nfl") as known:
+            self.assertEqual(len(known), 2)
         (training.MODELS_DIR / "nfl" / "held_out.weeks").write_bytes(b"damaged")
-        with self.assertLogs(level="WARNING"):
-            self.assertEqual(nfl_report._known_weeks(), {})
+        with self.assertLogs(level="WARNING"), held_out.Kept("nfl") as known:
+            self.assertEqual(known, {})
 
     def test_the_simulator_uses_the_kept_files_for_every_week(self):
         remote = release_files._remote_file

@@ -130,7 +130,7 @@ class CacheTests(unittest.TestCase):
     def test_unpublished_season_is_skipped(self):
         self.remote.side_effect = lambda url: None if "2027" in url else (url, self.version)
         with self.assertLogs(cfb_data.log, logging.WARNING):
-            frame = cfb_data.load_pbp(
+            [frame] = cfb_data.load_pbp(
                 [2026, 2027],
                 pd.DataFrame({"game_id": [], "week": []}),
                 lambda raw, schedule: raw,
@@ -250,7 +250,7 @@ class MixedSeasonTests(unittest.TestCase):
             with mock.patch.object(cfb_data, "_season_file", season_file):
                 core = predictor_core_gpu
                 schedule = cfb_data.load_schedule([2024, 2025], core.normalize_schedule)
-                pbp = cfb_data.load_pbp([2024, 2025], schedule, core.normalize_pbp_for_stats)
+                pbp = pd.concat(cfb_data.load_pbp([2024, 2025], schedule, core.normalize_pbp_for_stats))
                 self.assertEqual(schedule.home_score.tolist(), [21, 30])
                 self.assertEqual(pbp.game_id.tolist(), [2, 2, 1, 1])
                 self.assertEqual(pbp.season.tolist(), [2024, 2024, 2025, 2025])
@@ -306,7 +306,7 @@ class PostseasonTests(unittest.TestCase):
             path = Path(folder) / "plays.parquet"
             pl.DataFrame({"id": [2, 5, 9], "wk": [13, 1, 4]}).write_parquet(path)
             with mock.patch.object(cfb_data, "_season_file", lambda *_: path):
-                plays = cfb_data.load_pbp([2025], schedule, lambda raw, _: raw)
+                [plays] = cfb_data.load_pbp([2025], schedule, lambda raw, _: raw)
         self.assertEqual(plays.wk.tolist(), [13, 16, 4])
 
 

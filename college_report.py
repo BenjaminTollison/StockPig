@@ -1,4 +1,4 @@
-"""The college week behind every college page and the phone data file: fresh data, last trained model.
+"""The college week behind every college page: fresh data, last trained model.
 
 No page code here.
 """
@@ -10,7 +10,9 @@ import time
 
 import pandas as pd
 
+import held_out
 import predictor_core_gpu as predictor
+import rankings
 import survival_plan
 import training
 from training import CollegeTraining
@@ -28,8 +30,6 @@ class CollegeWeek:
     bundle: predictor.ModelBundle
     importance: pd.DataFrame
     average_points: float
-    # The average score in the games before the held-out ones: a guess to beat.
-    baseline: float
     learned_from: str
     record: training.Record
     # What changed since the model was trained; empty when it is up to date.
@@ -37,6 +37,8 @@ class CollegeWeek:
     # The newest week in the teams' inputs.
     stats_through: str
     seconds: dict[str, float]
+    # The 16 SEC teams in the model's order.
+    ranked: rankings.Ranked
 
 
 def first_season(settings: CollegeTraining, season: int) -> int:
@@ -66,12 +68,12 @@ def train(
     """Train for this week and save the model. Only the Train button calls this."""
     start = time.perf_counter()
     rows = _rows(data, season, week, settings)
-    bundle = predictor.train_and_validate_model(rows, progress_callback=progress)
+    with held_out.Kept(LEAGUE) as known:
+        bundle = predictor.train_and_validate_model(rows, known, progress)
     return training.save_model(
         LEAGUE, season, week, settings,
         {
             "bundle": bundle, "average_points": float(rows["actual_points"].mean()),
-            "baseline": float(rows.loc[~rows["game_id"].isin(bundle.validation_results["game_id"]), "actual_points"].mean()),
             "learned_from": _week_of(rows.iloc[0]),
         },
         previous=previous, seconds=time.perf_counter() - start, rows=len(rows), through=_week_of(rows.iloc[-1]),
@@ -111,7 +113,6 @@ def make(
             "Feature": predictor.FEATURE_COLUMNS, "Importance": bundle.model.feature_importances_,
         }).sort_values("Importance", ascending=False).reset_index(drop=True),
         average_points=saved["average_points"],
-        baseline=saved["baseline"],
         learned_from=saved["learned_from"],
         record=record,
         changes=training.out_of_date(LEAGUE, record, settings, _results(data, rows)),
@@ -121,4 +122,13 @@ def make(
             "Load the saved model": loaded - clock,
             "Predict the remaining games": done - loaded,
         },
+        ranked=survival_plan.sec_ranked(data.context, season, week, lookback, bundle.model),
     )
+
+
+def rank(data: predictor.CollegeData, season: int, week: int, record: training.Record) -> rankings.Ranked:
+    """The SEC teams in a saved model's order entering a week it hasn't seen."""
+    if not training.may_predict(record, season, week, training.games_from(data.schedule, season, week)):
+        raise ValueError("This model has already seen results from this week.")
+    forest = training.load_model(LEAGUE, record)["bundle"].model
+    return survival_plan.sec_ranked(data.context, season, week, record.settings_of(LEAGUE).lookback_games, forest)

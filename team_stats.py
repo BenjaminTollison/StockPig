@@ -8,7 +8,7 @@ tests/test_team_stats.py checks that both give the same numbers.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 import numpy as np
 import pandas as pd
@@ -115,6 +115,18 @@ def make_feature_context(pbp: pd.DataFrame) -> FeatureContext:
     return FeatureContext({
         int(team): TeamGames(order[a:b], own[a:b], faced[a:b], scored[a:b], allowed[a:b])
         for team, a, b in zip(teams, starts, [*starts[1:], len(ids)])
+    })
+
+
+def join_contexts(seasons: list[FeatureContext]) -> FeatureContext:
+    """One context from contexts of separate seasons, given oldest first."""
+    teams: dict[int, list[TeamGames]] = {}
+    for season in seasons:
+        for team, games in season.teams.items():
+            teams.setdefault(team, []).append(games)
+    return FeatureContext({
+        team: TeamGames(*(np.concatenate([getattr(part, column.name) for part in parts]) for column in fields(TeamGames)))
+        for team, parts in teams.items()
     })
 
 

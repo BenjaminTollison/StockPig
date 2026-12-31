@@ -250,8 +250,35 @@ priv fn write_game(text: [u8]) -> std.bytes.Bytes fails { Refused, std.json.Bad 
         comma(mut out, i)
         out.push_str("[${bars[i].score},${std.json.encode(bars[i].first)},${std.json.encode(bars[i].second)}]")
     }
-    out.push_str("]}}")
+    out.push_str("],\"margin\":")
+    // Home minus away can be negative, so it is counted from the lowest it could be.
+    let lowest: u64 = 0
+    for a in away {
+        lowest = std.num.max(lowest, a)
+    }
+    let margins: Vec<u64> = Vec.with_capacity(home.len())
+    let totals: Vec<u64> = Vec.with_capacity(home.len())
+    for i in 0..home.len() {
+        margins.push(home[i] + lowest - away[i])
+        totals.push(home[i] + away[i])
+    }
+    push_spread(mut out, margins, lowest)
+    out.push_str(",\"total\":")
+    push_spread(mut out, totals, 0)
+    out.push_str("}}")
     out
+}
+
+/// One number's 80% range and the chance of each value, after taking `below` off again.
+priv fn push_spread(mut out: std.bytes.Bytes, outcomes: Vec<u64>, below: u64) {
+    let off = below.to_i64()
+    out.push_str("{\"p10\":${percentile(outcomes, 10).to_i64() - off},\"p90\":${percentile(outcomes, 90).to_i64() - off},\"chances\":[")
+    let bars = distributions(outcomes, outcomes)
+    for i in 0..bars.len() {
+        comma(mut out, i)
+        out.push_str("[${bars[i].score.to_i64() - off},${std.json.encode(bars[i].first)}]")
+    }
+    out.push_str("]}")
 }
 
 priv fn refusal(message: str) -> std.bytes.Bytes {

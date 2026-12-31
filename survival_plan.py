@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 import predictor_core_gpu as predictor
+import rankings
 import score_outcomes
 
 
@@ -39,139 +40,47 @@ SEC_TEAMS = {
 }
 TEAM_NAME_TO_ID = {name: team_id for team_id, (name, _) in SEC_TEAMS.items()}
 
-OFFENSE_QUALITY = {
-    "off_epa_per_play": "higher",
-    "off_pass_epa_per_play": "higher",
-    "off_rush_epa_per_play": "higher",
-    "off_success_rate": "higher",
-    "off_turnover_rate": "lower",
-    "off_points_per_game": "higher",
-}
-
-DEFENSE_QUALITY = {
-    "def_epa_allowed_per_play": "lower",
-    "def_pass_epa_allowed_per_play": "lower",
-    "def_rush_epa_allowed_per_play": "lower",
-    "def_success_rate_allowed": "lower",
-    "def_sack_rate": "higher",
-    "def_turnover_forced_rate": "higher",
-    "def_points_allowed_per_game": "lower",
-}
-
 
 # =============================================================================
 # SEC rankings
 # =============================================================================
 
-def _quality_percentile(series: pd.Series, direction: str) -> pd.Series:
-    numeric = pd.to_numeric(series, errors="coerce")
-
-    if direction == "higher":
-        return numeric.rank(pct=True, ascending=True, method="average") * 100
-    if direction == "lower":
-        return numeric.rank(pct=True, ascending=False, method="average") * 100
-    raise ValueError(f"Unknown ranking direction: {direction}")
-
-
-def build_sec_rankings(
-    context,
-    season: int,
-    week: int,
-    lookback_games: int,
-) -> pd.DataFrame:
-    """Reproduce the SEC ranking methodology without executing sec_ranking.py UI."""
-    rows: list[dict] = []
-
-    for index, (team_id, (team_name, abbreviation)) in enumerate(
-        SEC_TEAMS.items(),
-        start=1,
-    ):
-        offense = predictor.get_team_offense(
-            context,
-            team_id=int(team_id),
-            season=int(season),
-            week=int(week),
-            lookback_games=int(lookback_games),
-        )
-        defense = predictor.get_team_defense(
-            context,
-            team_id=int(team_id),
-            season=int(season),
-            week=int(week),
-            lookback_games=int(lookback_games),
-        )
-
-        rows.append(
-            {
-                "team_id": int(team_id),
-                "Team": team_name,
-                "Abbreviation": abbreviation,
-                **offense,
-                **defense,
-            }
-        )
+def sec_inputs(context, season: int, week: int, lookback_games: int) -> pd.DataFrame:
+    """Every SEC team's own numbers entering a week, as the score model reads them. By team id."""
+    return pd.DataFrame({
+        team_id: {
+            **predictor.get_team_offense(context, team_id, int(season), int(week), int(lookback_games)),
+            **predictor.get_team_defense(context, team_id, int(season), int(week), int(lookback_games)),
+        }
+        for team_id in SEC_TEAMS
+    }).T.reindex(columns=[name for name in predictor.FEATURE_COLUMNS if name != "is_home"], fill_value=0.0)
 
 
-    ranked = pd.DataFrame(rows)
-
-    # Keep the ranking page robust to a SportsDataverse/stat schema that
-    # temporarily lacks one of the expected inputs.
-    for feature in [*OFFENSE_QUALITY, *DEFENSE_QUALITY]:
-        if feature not in ranked.columns:
-            ranked[feature] = 0.0
-
-    offense_percentiles = []
-    defense_percentiles = []
-
-    for feature, direction in OFFENSE_QUALITY.items():
-        column = f"{feature}__percentile"
-        ranked[column] = _quality_percentile(ranked[feature], direction)
-        offense_percentiles.append(column)
-
-    for feature, direction in DEFENSE_QUALITY.items():
-        column = f"{feature}__percentile"
-        ranked[column] = _quality_percentile(ranked[feature], direction)
-        defense_percentiles.append(column)
-
-    ranked["Offense Score"] = ranked[offense_percentiles].mean(axis=1)
-    ranked["Defense Score"] = ranked[defense_percentiles].mean(axis=1)
-    ranked["Overall Score"] = (
-        ranked["Offense Score"] + ranked["Defense Score"]
-    ) / 2
-
-    ranked["Offense Rank"] = (
-        ranked["Offense Score"].rank(ascending=False, method="min").astype(int)
-    )
-    ranked["Defense Rank"] = (
-        ranked["Defense Score"].rank(ascending=False, method="min").astype(int)
-    )
-    ranked["Overall Rank"] = (
-        ranked["Overall Score"].rank(ascending=False, method="min").astype(int)
+def sec_ranked(context, season: int, week: int, lookback_games: int, forest) -> rankings.Ranked:
+    """The 16 teams in the order of the forest's predicted scores between them."""
+    inputs = sec_inputs(context, season, week, lookback_games)
+    offence = [name for name in inputs if name.startswith("off_")]
+    defence = [name for name in inputs if name.startswith("def_")]
+    pairs = [(team, other, home) for team in inputs.index for other in inputs.index if team != other for home in (1.0, 0.0)]
+    x = np.column_stack([
+        [home for _, _, home in pairs], inputs.loc[[team for team, _, _ in pairs], offence],
+        inputs.loc[[other for _, other, _ in pairs], defence],
+    ])
+    x = pd.DataFrame(x, columns=["is_home", *offence, *defence])[predictor.FEATURE_COLUMNS]
+    found = pd.DataFrame(pairs, columns=["team", "opponent", "home"]).assign(points=np.maximum(forest.predict(x), 0))
+    points = found.groupby(["team", "opponent"])["points"].mean().unstack().reindex(index=inputs.index, columns=inputs.index)
+    return rankings.Ranked(
+        rankings.order_teams(points), points, rankings.describe(inputs, rankings.SEC_OFFENCE, rankings.SEC_DEFENCE)
     )
 
-    return (
-        ranked[
-            [
-                "Overall Rank",
-                "Team",
-                "Overall Score",
-                "Offense Rank",
-                "Offense Score",
-                "Defense Rank",
-                "Defense Score",
-            ]
-        ]
-        .sort_values(["Overall Rank", "Team"])
-        .assign(
-            **{
-                "Overall Score": lambda df: df["Overall Score"].round(1),
-                "Offense Score": lambda df: df["Offense Score"].round(1),
-                "Defense Score": lambda df: df["Defense Score"].round(1),
-            }
-        )
-        .reset_index(drop=True)
-    )
 
+def sec_ranking_table(table: pd.DataFrame) -> pd.DataFrame:
+    """The model's order for the reports."""
+    return pd.DataFrame({
+        "Rank": table["rank"], "Team": [SEC_TEAMS[team][0] for team in table.index],
+        "Points scored": table["scored"].round(1), "Points allowed": table["allowed"].round(1),
+        "Offence rank": table["offence_rank"], "Defence rank": table["defence_rank"], "Would beat": table["beats"],
+    }).sort_values(["Rank", "Team"]).reset_index(drop=True)
 
 
 # =============================================================================

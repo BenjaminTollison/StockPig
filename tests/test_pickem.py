@@ -100,6 +100,17 @@ class PlanTests(unittest.TestCase):
             pickem.optimize_plan(data, Rules(1, 1), 1, 1, {"A"}), (0.0, [(1, ("B",))])
         )
 
+    def test_a_team_with_two_games_in_a_week_is_shown_with_the_better_one(self):
+        data = pd.DataFrame([
+            {"week": 1, "team_id": team, "team": f"T{team}", "opponent": f"T{other}", "location": "Home", "game_id": game, "win_probability": p}
+            for team, other, game, p in ((1, 2, "x", 0.6), (2, 1, "x", 0.4), (1, 3, "y", 0.8), (3, 1, "y", 0.2))
+        ])
+        survival, plan = pickem.optimize_plan(data, Rules(1, 1, (), True), 1, 1, set())
+        table = pickem.recommendation_table(plan, data)
+        self.assertEqual(survival, 0.8)
+        self.assertEqual(table["Opponent(s)"].tolist(), ["T3 (vs)"])
+        self.assertEqual(table["Cumulative Survival %"].tolist(), [80.0])
+
     def test_full_nfl_season_is_solved(self):
         data = season(np.random.default_rng(1), 32, 18)
         survival, plan = pickem.optimize_plan(data, pickem.DEFAULTS["nfl"], 1, 18, set())

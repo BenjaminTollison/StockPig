@@ -10,6 +10,7 @@ fetched again only when the remote file has changed. Delete that folder to force
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterator
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
@@ -145,7 +146,7 @@ def refresh(seasons: list[int]) -> None:
             _season_file(kind, season, now)
 
 
-def _load(kind: str, seasons: list[int], normalize, check: bool) -> pd.DataFrame:
+def _each(kind: str, seasons: list[int], normalize, check: bool) -> Iterator[pd.DataFrame]:
     now = datetime.now(timezone.utc)
     seasons = [int(season) for season in seasons]
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -157,23 +158,36 @@ def _load(kind: str, seasons: list[int], normalize, check: bool) -> pd.DataFrame
 
     # Column names have changed between releases. Normalize each season by itself:
     # in a combined frame one season's names would hide another's.
-    frames = [
-        normalize(_read(kind, path).to_pandas())
-        for path in paths
-        if path is not None
-    ]
-    if not frames:
-        return normalize(pd.DataFrame())
-    return pd.concat(frames, ignore_index=True)
+    found = [path for path in paths if path is not None]
+    if not found:
+        yield normalize(pd.DataFrame())
+    for path in found:
+        yield normalize(_read(kind, path).to_pandas())
+
+
+def conference_games(season: int, conference: str) -> frozenset:
+    """Ids of a season's games that count in the conference standing, so not its championship game."""
+    raw = pl.read_parquet(CACHE_DIR / f"schedule_{int(season)}.parquet", columns=[
+        "game_id", "home_conference", "away_conference", "conference_game", "notes",
+    ])
+    return frozenset(raw.filter(
+        (pl.col("home_conference") == conference) & (pl.col("away_conference") == conference)
+        & pl.col("conference_game") & ~pl.col("notes").fill_null("").str.contains("Championship")
+    )["game_id"].cast(pl.Int64))
 
 
 def load_schedule(seasons: list[int], normalize, check: bool = True) -> pd.DataFrame:
     """Schedules for the given seasons, each passed through ``normalize``."""
-    return _load("schedule", seasons, lambda raw: normalize(place_postseason(raw)), check)
+    frames = _each("schedule", seasons, lambda raw: normalize(place_postseason(raw)), check)
+    return pd.concat(frames, ignore_index=True)
 
 
-def load_pbp(seasons: list[int], schedule: pd.DataFrame, normalize, check: bool = True) -> pd.DataFrame:
+def load_pbp(
+    seasons: list[int], schedule: pd.DataFrame, normalize, check: bool = True
+) -> Iterator[pd.DataFrame]:
     """Play-by-play, limited to PBP_COLUMNS, each season passed through ``normalize``.
+
+    One season at a time: a season takes about 200 MB in pandas.
 
     Weeks come from ``schedule`` (from load_schedule), where the postseason is in
     its real place; the plays carry the same Week 1 label for bowls.
@@ -188,4 +202,4 @@ def load_pbp(seasons: list[int], schedule: pd.DataFrame, normalize, check: bool 
             raw = raw.assign(**{week: scheduled.fillna(raw[week])})
         return normalize(raw, schedule)
 
-    return _load("pbp", seasons, with_schedule_weeks, check)
+    return _each("pbp", seasons, with_schedule_weeks, check)

@@ -1,54 +1,70 @@
-"""The phone app's page: damaged files are refused whole, and a game can't be picked after kickoff."""
+"""The phone app's pages: what each shows, that only the button trains, and that a started game can't be picked."""
 
 import json
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import unittest
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-import phone_data  # noqa: E402
 
 
 def league(name: str) -> dict:
-    """A small league with four teams playing Weeks 17 and 18."""
+    """A small league with four teams playing Weeks 17 and 18, as model/brain.js reports it."""
     rng = np.random.default_rng(1)
     teams = [f"{name[0].upper()}{n}" for n in range(4)]
     nfl = name == "nfl"
+    settings = {"history_games": 24, "half_life_games": 6, "train_seasons": 3} if nfl else {"lookback_games": 8, "first_season": 2024}
     accuracy = [
         {"Prediction": label, "MAE": 7.0 + i, "RMSE": 9.0 + i, "R²": 0.1, "Games": 30}
-        for i, label in enumerate(("This model", "League average"))
+        for i, label in enumerate(("This model", "Betting line", "League average") if nfl else ("This model", "League average"))
+    ]
+    rows = [
+        {
+            "team": team, "rank": n + 1, "scored": 24.0 - n, "allowed": 20.0 + n, "margin": 4.0 - 2 * n, "beats": 3 - n,
+            "offence_rank": n + 1, "defence_rank": n + 1, "against": {other: [24.0, 20.0] for other in teams if other != team},
+            "inputs": {"off": {"value": 0.1, "rank": 1, "percentile": 100}, "def": {"value": 0.1, "rank": 1, "percentile": 100}},
+        }
+        for n, team in enumerate(teams)
     ]
     made = {
-        "season": 2026, "week": 17, "replay": False, "week_names": {"17": "Week 17", "18": "Week 18"}, "last_plan_week": 18,
+        "league": name, "season": 2026, "week": 17, "week_names": {"17": "Week 17", "18": "Week 18"}, "last_plan_week": 18,
+        "settings": settings, "used": settings, "defaults": settings, "stats_through": "2026 Week 16",
         "rules": {"first_week": 1, "last_week": 18, "once_only": True, "double_weeks": []},
-        "teams": [{"id": team, "name": f"Team {team}", "short": team} for team in teams],
+        "teams": [{"id": team, "name": f"Team {team}", "short": team} for team in teams], "others": {},
+        "schedule": [{"away": teams[1], "home": teams[0], "neutral": False, "kickoff": "2027-01-03T18:00Z"}],
         "games": [
             {
                 "week": week, "game_id": f"{week}-{i}", "home": teams[home], "away": teams[away], "neutral": False, "regular": True,
-                "kickoff": f"2027-01-{week - 14:02}T18:00Z", "expected": [24.0 + home, 20.0 + away], "line": [3.0, 44.5], "final": None,
+                "kickoff": f"2027-01-{week - 14:02}T18:00Z", "expected": [24.0 + home, 20.0 + away], "line": [3.0, 44.5] if nfl else None,
+                "final": None,
             }
             for week, pairs in ((17, ((0, 1), (2, 3))), (18, ((1, 2), (3, 0)))) for i, (home, away) in enumerate(pairs)
         ],
-        "errors": rng.normal(0, 9, (30, 2)).round(2).tolist(),
-        "accuracy": accuracy, "input_names": ["Offence: per rush"], "inputs": {team: [0.1] for team in teams},
-        "importance": [["Offence: per rush", 0.5]],
-        "training": {"line": "Trained", "trained_at": "x", "through": "2026 Week 16", "stats_through": "2026 Week 16", "changes": [], "settings": {}},
-        "seconds": {"Fit": 0.1}, "python_plan_ms": 1.0,
-        "model": {"scores": 60, "from": "2025 Week 1", "to": "2026 Week 16", "average_points": 22.0},
+        "errors": rng.normal(0, 9, (30, 2)).round(2).tolist(), "all_errors": [], "accuracy": accuracy, "changes": [],
+        "input_names": ["Offence: per rush"], "inputs": {team: [0.1] for team in teams},
+        "labels": {"off": "Offence: per rush", "def": "Defence: per rush"},
+        "importance": [{"input": "Offence: per rush", "points": 0.5, "share": 1.0}],
+        "record": {
+            "trained_at": 1798700000000, "line": "60 rows", "through": "2026 Week 16", "seconds": 2.0, "settings": settings,
+            "accuracy": accuracy[0], "previous": None,
+        },
+        "model": {"scores": 60, "from": "2025 Week 1", "to": "2026 Week 16", "average_points": 22.0, "trees": 700, "minLeaf": 4, "looksAt": 3, **settings},
+        "rankings": {
+            "rows": rows, "counts": {"offence": {"off": 1}, "defence": {"def": -1}}, "notes": [],
+            "columns": {"Record": dict.fromkeys(teams, "8-8")},
+            "yardsticks": [{
+                "name": "Standings", "where": "standings", "note": "By win percentage.", "agreement": 0.4,
+                "places": dict(zip(teams, (4, 2, None, 1))), "shown": dict(zip(teams, ("4", "2", "unranked", "1"))),
+            }],
+        },
     }
     if nfl:
-        made["model"] |= {"trees": 500, "min_leaf": 70, "split_inputs": 3, "history_games": 24, "half_life_games": 6.0}
         made["range_held"] = 0.8
         made["by_season"] = [{"Season": "2026", "This model": 7.0, "Betting line": 6.9, "League average": 8.0, "Games": 30}]
         made["calibration"] = [{"Average chance": 0.4, "Actually won": 0.5, "Games": 30}]
-    else:
-        made["model"]["lookback_games"] = 8
-        made["rankings"] = [{"Overall Rank": 1, "Team": "Team", "Overall Score": 80.0, "Offense Score": 70.0, "Defense Score": 90.0}]
     return made
 
 
@@ -56,39 +72,133 @@ def league(name: str) -> dict:
 class PhonePageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        file = {"version": phone_data.VERSION, "created": "2026-12-31T12:00:00Z", "nfl": league("nfl"), "college": league("college")}
         done = subprocess.run(
-            ["node", str(ROOT / "tests" / "page_runner.mjs")], input=json.dumps(file), capture_output=True, text=True, timeout=60,
+            ["node", str(ROOT / "tests" / "page_runner.mjs")], input=json.dumps({"nfl": league("nfl"), "college": league("college")}),
+            capture_output=True, text=True, timeout=60,
         )
         assert done.returncode == 0, done.stderr
         cls.results = json.loads(done.stdout)
 
-    def test_each_league_has_its_own_page(self):
-        self.assertIn("NFL Predictions for Week 17, 2026", self.results["first"]["nfl"])
-        self.assertIn("SEC Football Predictions for Week 17, 2026", self.results["first"]["college"])
+    def test_each_league_has_three_pages_and_opens_on_the_scores(self):
+        self.assertEqual(self.results["order"], ["Score Predictor", "Team rankings", "Survival report"])
+        self.assertIn("NFL Score Predictor, Week 17, 2026", self.results["nfl"])
+        self.assertIn("SEC Football Score Predictor, Week 17, 2026", self.results["college"])
+        self.assertIn("NFL Survival Report for Week 17, 2026", self.results["nfl_report"])
+        self.assertIn("SEC Football Survival Report for Week 17, 2026", self.results["sec_report"])
+        for page in ("nfl", "college"):
+            for part in ("This week's games", "Point distributions", "How good is it?", "Method"):
+                self.assertIn(part, self.results[page])
+            self.assertNotIn("Pick'em plan", self.results[page])
+        for page in ("nfl_report", "sec_report"):
+            for part in ("Pick'em plan", "pick'em settings", "Recommended picks in detail", "Method"):
+                self.assertIn(part, self.results[page])
+        for page in ("nfl", "college", "nfl_report", "sec_report", "nfl_ranking", "sec_ranking"):
+            self.assertIn("Uses the model trained", self.results[page])
+            for part in ("Training settings", " Train ", "in Settings"):
+                self.assertNotIn(part, self.results[page])
+        self.assertNotRegex(" ".join(str(text) for text in self.results.values()), "(?i)simulat")
+        self.assertIn("SEC Team Rankings entering Week 17, 2026", self.results["sec_ranking"])
+        self.assertIn("NFL Team Rankings entering Week 17, 2026", self.results["nfl_ranking"])
+        self.assertIn("The biggest disagreement is Team N0, 3 places higher in the model.", self.results["nfl_ranking"])
+        self.assertEqual(self.results["back"], [True, True, False])
 
-    def test_damage_in_either_league_stops_the_whole_file(self):
-        self.assertEqual(self.results["accepted_damage"], [])
-        self.assertTrue(self.results["unchanged"])
+    def test_only_the_button_trains(self):
+        self.assertEqual(self.results["asked"].count("refresh"), 4)
+        self.assertFalse({"train", "estimate"} & set(self.results["asked"]))
+        self.assertIn("Games in Week 17", self.results["untrained"])
+        for page in ("untrained", "untrained_ranking", "untrained_report"):
+            self.assertIn("There is no model for Week 17 yet", self.results[page])
+            self.assertIn("Train it in Settings", self.results[page])
 
-    def test_a_missing_league_keeps_its_old_data(self):
-        self.assertEqual(self.results["half"], [2026, 2031, True, True])
+    def test_the_pages_say_when_training_matters(self):
+        nfl, college = self.results["stale"]
+        self.assertIn("The training settings have changed since the model was trained. Train it in Settings", nfl.replace("  ", " "))
+        self.assertIn("Results have changed since the model was trained. Train it in Settings", college.replace("  ", " "))
 
-    def test_a_damaged_saved_file_falls_back(self):
-        self.assertTrue(self.results["fallback"])
-        self.assertIn("There is no data yet", self.results["empty"])
+    def test_the_chosen_game_stays_chosen(self):
+        first, figures, *after = self.results["graphs"]
+        self.assertEqual(first, "Team N1 at Team N0.")
+        self.assertEqual([name.split(",")[0] for name in figures], [
+            "Chance of each score for Team N1", "Chance of each score for Team N0", "Chance of each winning margin", "Chance of each total"])
+        self.assertEqual(after, ["Team N3 at Team N2."] * 3 + ["Team N1 at Team N0."])
+
+    def test_the_graphs_agree_with_the_win_chance(self):
+        away, home, margin, total = self.results["heights"]
+        self.assertEqual([away[1], away[2], home[0], home[1], total[0], total[2]], [0] * 6)
+        shown = (margin[2] + margin[1] / 2) / sum(margin)
+        self.assertIn(f"add up to its {100 * shown:.0f}% win chance", self.results["game"])
+        self.assertIn("These chances rest on 30 past games", self.results["game"])
+
+    def test_finished_games_and_empty_weeks(self):
+        self.assertRegex(self.results["over"], "1 is finished, and the likelier team won [01]")
+        self.assertRegex(self.results["over"], r"Points Wins Final .*? 10 31 ")
+        self.assertIn("SEC Football Score Predictor, Week 18, 2026", self.results["gap"])
+        self.assertIn("There are no SEC games in Week 17", self.results["gap"])
+        self.assertIn("No more games are listed this season.", self.results["none"])
+
+    def test_a_damaged_saved_piece_does_not_hide_the_rest(self):
+        self.assertEqual(self.results["unreadable"], [["first", "third"], True, None])
+
+    def test_a_failed_read_is_not_an_empty_one(self):
+        saved = {"history_games": 12, "half_life_games": 10, "train_seasons": 5}
+        once, longer, after = self.results["moment"]
+        self.assertEqual([once, after], [{"settings": saved, "lost": False}] * 2)
+        self.assertTrue(longer["lost"])
+        self.assertEqual(self.results["rows"], [None, [1, 2]])
+        self.assertIn("Saving would replace yours", self.results["lost"])
+        self.assertEqual(self.results["recovered"], [None, True, True, None, [[7]], False])
+        self.assertEqual(self.results["confirmed"], [[[8]], True, False, [[8]], {"etag": "same", "rows": [[8]], "version": 1}])
+
+    def test_the_app_has_its_own_settings(self):
+        page, before, chosen, *rest = self.results["settings"]
+        for name in ("Settings", "Match phone", "Light", "Dark", "NFL model and training", "College model and training", "Results checked"):
+            self.assertIn(name, page)
+        self.assertEqual(page.count("Training settings"), 2)
+        self.assertEqual([before, chosen, *rest], ["phone", "dark"] + [True] * 8)
+        # The gear leaves the league as it is.
+        self.assertEqual(self.results["bars"], [["page", "false", "false"], ["page", "false", "true"], ["false", "page", "true"]])
+
+    def test_one_training_at_a_time(self):
+        self.assertEqual(self.results["waiting"], [True, True, True, True, False])
+
+    def test_a_long_run_says_how_long_and_waits_for_a_yes(self):
+        text, runs = self.results["offer"]
+        self.assertIn("This will take about 80 seconds on this phone", text)
+        self.assertEqual(runs, 0)
+        settings, page = self.results["progress"]
+        self.assertIn("5 of 61 forests grown", settings)
+        self.assertIn("Stop", settings)
+        self.assertIn("The first model is being trained.", page)
+        settings, page, busy = self.results["after"]
+        self.assertIn("Trained in", settings)
+        self.assertIn("Pick'em plan", page)
+        # The screen may sleep again.
+        self.assertEqual(busy[-2:], [True, False])
+
+    def test_a_stopped_run_or_failed_check_keeps_the_last_good_report(self):
+        stopped, failed, busy, page = self.results["stopped"]
+        self.assertIn("Training stopped. The model in use hasn't changed", stopped)
+        self.assertIn("enough free memory for this. The model in use hasn't changed", failed)
+        self.assertIn("Point distributions", page)
+        # The screen may sleep again.
+        self.assertEqual(busy[-2:], [True, False])
+        self.assertIn("The last check didn't work (no connection), so this is the last good copy", self.results["offline"][1])
+        self.assertIn("Point distributions", self.results["offline"][0])
+        self.assertIn("There is no schedule yet", self.results["damaged"])
+
+    def test_stop_works_before_the_time_is_known(self):
+        self.assertEqual(self.results["early"], [[False, False, False, True, True]] * 2)
+
+    def test_the_change_in_error_agrees_with_the_figures_shown(self):
+        self.assertEqual(self.results["compared"], [
+            "The last training left the average error at 7.48 points.",
+            "The last training made the average error 0.01 points lower (better): 7.49 before, 7.48 now.",
+            "The last training made the average error 0.30 points higher (worse): 7.20 before, 7.50 now.",
+        ])
 
     def test_a_game_cannot_be_picked_after_kickoff(self):
-        # Two seconds before, one second before, just after; then a timer waits for the next kickoff.
-        self.assertEqual(self.results["kickoff"], ["Week 17", "Week 17", "Week 18", 1])
-        self.assertEqual(self.results["replay_timers"], 0)
-
-    def test_the_app_and_its_packed_data_share_one_version(self):
-        script = (ROOT / "android/app/src/main/assets/app.js").read_text()
-        self.assertIn(f"const VERSION = {phone_data.VERSION};", script)
-        packed = ROOT / "android/starter/week.json"
-        if packed.exists():
-            self.assertEqual(json.loads(packed.read_text())["version"], phone_data.VERSION, "Make the starter file again")
+        # Two seconds before, one second before, just after.
+        self.assertEqual(self.results["kickoff"], ["Week 17", "Week 17", "Week 18"])
 
     def test_nothing_is_called_certain(self):
         text = self.results["sure"]

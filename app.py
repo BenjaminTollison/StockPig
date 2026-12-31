@@ -18,6 +18,10 @@ pages = {
             "pages/nfl_pickem.py",
             title="NFL Pick'em Planner",
         ),
+        st.Page(
+            "pages/nfl_ranking.py",
+            title="NFL Team Rankings",
+        ),
     ],
 
     "College": [
@@ -47,7 +51,7 @@ pages = {
         ),
         st.Page(
             "pages/sec_ranking.py",
-            title="SEC Weekly Rankings",
+            title="SEC Team Rankings",
         ),
     ],
 }

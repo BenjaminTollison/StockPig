@@ -1,7 +1,7 @@
 namespace web
 
-// The WebAssembly module the phone app runs. Each call takes a JSON request and writes a JSON reply
-// into the caller's buffer.
+// The WebAssembly module the phone app runs. The planner's calls take a JSON request and write a
+// JSON reply into the caller's buffer; the others work on arrays lent by the caller.
 
 /// Copies the reply out. Returns its length; if that's more than `out` holds, nothing was written.
 priv fn deliver(reply: std.bytes.Bytes, mut out: [u8]) -> u64 {
@@ -19,3 +19,29 @@ pub fn plan(body: [u8], mut out: [u8]) -> u64 { deliver(planner.plan(body), mut 
 
 @export("stockpig_game")
 pub fn game(body: [u8], mut out: [u8]) -> u64 { deliver(planner.game(body), mut out) }
+
+
+@export("stockpig_form")
+pub fn form(team: [u32], known: [u8], played: [f64], weights: [f64], teams: u64, minimum: u64, mut out: [f64]) {
+    stats.form(team, known, played, weights, teams, minimum, mut out)
+}
+
+@export("stockpig_ratings")
+pub fn ratings(order: [i64], home: [f64], team: [u32], opponent: [u32], points: [f64], target: i64, penalty: f64, half_life: f64, mut out: [f64], mut solution: [f64]) {
+    stats.ratings(order, home, team, opponent, points, target, penalty, half_life, mut out, mut solution)
+}
+
+@export("stockpig_chances")
+pub fn chances(expected_home: [f64], expected_away: [f64], error_home: [f64], error_away: [f64], past: [u32], mut out: [f64]) {
+    stats.chances(expected_home, expected_away, error_home, error_away, past, mut out)
+}
+
+@export("stockpig_grow")
+pub fn grow(x: [f64], y: [f64], asked: [f64], seed: u64, first: u64, count: u64, min_leaf: u64, looks_at: u64, mut out: [f64], mut importance: [f64], mut number: [f64], mut link: [u32], mut sizes: [u32]) -> u64 {
+    forest.grow_many(x, y, asked, seed, first, count, forest.Rules { min_leaf, looks_at }, mut out, mut importance, mut number, mut link, mut sizes)
+}
+
+@export("stockpig_predict")
+pub fn predict(number: [f64], link: [u32], sizes: [u32], asked: [f64], mut out: [f64]) {
+    forest.predict(forest.Kept { number, link, sizes }, asked, mut out)
+}

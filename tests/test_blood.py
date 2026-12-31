@@ -159,6 +159,15 @@ class BloodPlannerTests(unittest.TestCase):
                 bars = [(bar[0], bar[place]) for bar in data["scores"] if bar[place]]
                 self.assertEqual([score for score, _ in bars], reference["Score"].tolist())
                 np.testing.assert_allclose([p for _, p in bars], reference["Probability"], atol=1e-15)
+            home_scores, away_scores = (np.asarray(side, dtype=int) for side in outcomes)
+            for name, values in (("margin", home_scores - away_scores), ("total", home_scores + away_scores)):
+                listed, counts = np.unique(values, return_counts=True)
+                self.assertEqual([value for value, _ in data[name]["chances"]], listed.tolist())
+                np.testing.assert_allclose([p for _, p in data[name]["chances"]], counts / values.size, atol=1e-15)
+                for percent in (10, 90):
+                    self.assertEqual(data[name][f"p{percent}"], np.percentile(values, percent, method="inverted_cdf"))
+            ahead = sum(p for value, p in data["margin"]["chances"] if value > 0)
+            self.assertAlmostEqual(ahead + 0.5 * tie, data["home"]["win_probability"], places=12)
 
     def test_hardest_rules_stay_quick(self):
         """Even chances everywhere: the most ties, and two-pick weeks that want both sides of a game."""

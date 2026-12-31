@@ -219,7 +219,8 @@ paper.section("From Predicted Scores to Probabilities")
 
 st.markdown("""
 The model first produces one expected score. To represent uncertainty, StockPig
-uses the errors from chronologically held-out validation games.
+uses the errors from past games. The forest is grown again before every past
+week, from earlier games only, so each error is one it could really have made.
 """)
 
 st.latex(
@@ -234,8 +235,8 @@ st.latex(
 
 st.markdown("""
 Doing this once for every held-out game creates a score distribution for both
-teams. Each held-out game counts equally, so with about 70 of them a probability
-moves in steps of about 1.4 points and is only as reliable as that small sample.
+teams. Each held-out game counts equally. How many there are, and so how fine the
+probabilities can be, depends on the training settings; the pages state the number.
 """)
 
 st.latex(
@@ -251,66 +252,24 @@ st.latex(
 paper.section("SEC Ranking Math")
 
 st.markdown("""
-The SEC rankings do **not** use the Random Forest. Each feature is converted to
-a percentile relative to the other SEC teams.
-
-For higher-is-better statistics, the best team receives the highest percentile.
-For lower-is-better statistics, the ranking direction is reversed.
+The ranking uses the same trained Random Forest as the score predictor. It
+predicts every pairing of the 16 teams twice, once at each team's home, from
+both teams' numbers entering the week. $\\hat{s}_{ij}$ is the points team $i$ is
+predicted to score on team $j$, averaged over the two venues.
 """)
 
 st.latex(
-    r"\text{Feature Score} = 100 \times \text{SEC Percentile Rank}"
-)
-
-paper.subsection("Offense Score")
-
-st.latex(
-    r"\text{Offense Score} = "
-    r"\frac{\sum_{j=1}^{6}\text{Offensive Feature Percentile}_j}{6}"
+    r"O_i = \frac{1}{15}\sum_{j \ne i} \hat{s}_{ij}, \qquad "
+    r"D_i = \frac{1}{15}\sum_{j \ne i} \hat{s}_{ji}, \qquad M_i = O_i - D_i"
 )
 
 st.markdown("""
-Included offensive quality metrics:
+The offence rank orders $O_i$ from the highest, the defence rank $D_i$ from the
+lowest, and the overall rank $M_i$ from the highest. This is a **relative
+conference ranking**, not an absolute football rating. It needs a trained model.
 
-1. EPA / play
-2. Pass EPA / play
-3. Rush EPA / play
-4. Success rate
-5. Turnover rate — lower is better
-6. Points / game
-
-Pass rate and plays/game are displayed but do not affect the composite.
-""")
-
-paper.subsection("Defense Score")
-
-st.latex(
-    r"\text{Defense Score} = "
-    r"\frac{\sum_{j=1}^{7}\text{Defensive Feature Percentile}_j}{7}"
-)
-
-st.markdown("""
-Included defensive metrics:
-
-1. EPA allowed / play — lower is better
-2. Pass EPA allowed / play — lower is better
-3. Rush EPA allowed / play — lower is better
-4. Success rate allowed — lower is better
-5. Sack rate — higher is better
-6. Turnovers forced rate — higher is better
-7. Points allowed / game — lower is better
-""")
-
-paper.subsection("Overall SEC Score")
-
-st.latex(
-    r"\text{Overall Score} = "
-    r"\frac{\text{Offense Score}+\text{Defense Score}}{2}"
-)
-
-st.markdown("""
-The 16 SEC teams are sorted by Overall Score. This is a **relative conference
-ranking**, not an absolute football rating.
+The percentiles in the "numbers behind a team" table explain a team's
+predictions; they don't set its rank.
 """)
 
 paper.section("Preventing Data Leakage")

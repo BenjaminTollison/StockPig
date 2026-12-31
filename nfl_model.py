@@ -11,17 +11,16 @@ No page code and no downloads here: see nfl_data.py and pages/nfl_scores.py.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import hashlib
 import os
 import time
 
 import numpy as np
 import pandas as pd
 import polars as pl
-import sklearn
 from sklearn.ensemble import RandomForestRegressor
 
 import blood_stats
+import held_out
 import score_outcomes
 from training import NflTraining
 
@@ -349,15 +348,6 @@ def grow_forest(x: np.ndarray, y: np.ndarray, trees: int | None = None, seed: in
     return forest
 
 
-def _fingerprint(x: np.ndarray, y: np.ndarray, asked: np.ndarray) -> str:
-    """Names one refit by everything that decides its predictions. The forest reads float32."""
-    settings = (TREES, MIN_LEAF, MAX_FEATURES, SEED, sklearn.__version__, x.shape, asked.shape)
-    found = hashlib.sha256(repr(settings).encode())
-    for part in (x.astype(np.float32), y.astype(float), asked.astype(np.float32)):
-        found.update(np.ascontiguousarray(part))
-    return found.hexdigest()
-
-
 def _effects(forest: RandomForestRegressor, x: np.ndarray) -> pd.DataFrame:
     """How much each input matters, and which way it moves the prediction."""
     mean, spread = x.mean(axis=0), x.std(axis=0)
@@ -384,31 +374,23 @@ def walk_forward(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Predict every past week from only the weeks before it; also the plain average.
 
-    ``known`` holds earlier refits by fingerprint and gains the new ones as they finish, so
-    a stopped run carries on where it was. ``progress(done, total)`` is told about new refits.
+    held_out.predict() explains ``known`` and ``progress``.
     """
-    known = {} if known is None else known
     points = rows["points"].to_numpy(float)
     ready = ~np.isnan(x).any(axis=1)
     usable = ready & ~np.isnan(points)
     predicted = np.full(len(rows), np.nan)
     average = np.full(len(rows), np.nan)
     tested = usable & (rows["season"] >= season - TEST_SEASONS).to_numpy()
-    weeks = []
+    groups, weeks = [], []
     for (year, _), indexes in rows[tested].groupby(["season", "week"]).groups.items():
         past = _learn_from(rows, usable, year, rows["order"][indexes[0]], seasons)
         average[indexes] = points[past].mean()
-        weeks.append((indexes, past, _fingerprint(x[past], points[past], x[indexes])))
-    new = [week for week in weeks if week[2] not in known]
-    for done, (indexes, past, name) in enumerate(new):
-        if progress:
-            progress(done, len(new))
-        known[name] = grow_forest(x[past], points[past]).predict(x[indexes])
-    # Also the last chance to stop before anything is saved, even when no week was new.
-    if progress:
-        progress(len(new), len(new))
-    for indexes, _, name in weeks:
-        predicted[indexes] = known[name]
+        groups.append(indexes)
+        weeks.append((x[past], points[past], x[indexes]))
+    settings = (TREES, MIN_LEAF, MAX_FEATURES, SEED)
+    for indexes, found in zip(groups, held_out.predict(weeks, settings, grow_forest, {} if known is None else known, progress)):
+        predicted[indexes] = found
     return predicted, average
 
 
