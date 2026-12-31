@@ -1,14 +1,16 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 import polars as pl
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import nfl_model  # noqa: E402
+import nfl_yardsticks  # noqa: E402
 
 SEASON = 2025
 TEAMS = ["OAK", "LV", *[t for t in nfl_model.TEAMS if t != "LV"][:7]]
@@ -52,6 +54,10 @@ def made_up_league() -> tuple[pd.DataFrame, pl.DataFrame]:
 class ForecastTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Enough trees to exercise the code; how many the app uses doesn't matter here.
+        trees = mock.patch.object(nfl_model, "TREES", 10)
+        trees.start()
+        cls.addClassCleanup(trees.stop)
         cls.games, cls.plays = made_up_league()
         cls.result = nfl_model.forecast(cls.games, cls.plays, SEASON, 9)
 
@@ -122,15 +128,65 @@ class ForecastTests(unittest.TestCase):
         self.assertAlmostEqual(form["def_sacks"], (weights @ past["d_sacks"]) / (weights @ past["d_passes"]))
         self.assertAlmostEqual(form["def_points"], np.average(past["allowed"], weights=weights))
 
-    def test_ridge_matches_scikit_learn(self):
+    def test_the_forest_repeats_exactly_and_beats_the_average(self):
+        rng = np.random.default_rng(1)
+        x = rng.normal(5, 3, (900, len(nfl_model.FEATURES)))
+        y = 20 + 2 * x[:, 1] + rng.normal(0, 3, 900)
+        first, second = (nfl_model.grow_forest(x[:600], y[:600]).predict(x[600:]) for _ in range(2))
+        np.testing.assert_array_equal(first, second)
+        self.assertLess(np.abs(y[600:] - first).mean(), 0.8 * np.abs(y[600:] - y[:600].mean()).mean())
+
+    def test_only_new_or_changed_weeks_are_grown_again(self):
+        def grown(games, week, known):
+            grow = mock.Mock(side_effect=nfl_model.grow_forest)
+            with mock.patch.object(nfl_model, "grow_forest", grow):
+                trained = nfl_model.train(nfl_model.prepare(games, self.plays, SEASON, week), known)
+            return grow.call_count - 1, trained.tested
+
+        known = {}
+        weeks = self.result.tested.groupby(["season", "week"]).ngroups
+        self.assertEqual(grown(self.games, 8, known)[0], weeks - 1)
+        count, tested = grown(self.games, 9, known)
+        self.assertEqual(count, 1)
+        pd.testing.assert_frame_equal(tested, self.result.tested)
+        # A corrected score in Week 6 changes what Weeks 7 and 8 learn from. Week 6 itself is only judged by it.
+        games = self.games.copy()
+        games.loc[(games["season"] == SEASON) & (games["week"] == 6), "home_score"] += 3
+        self.assertEqual(grown(games, 9, known)[0], 2)
+
+    def test_a_stopped_run_keeps_its_finished_weeks(self):
+        def stop_at(week):
+            def progress(done, total):
+                if done == (total if week is None else week):
+                    raise KeyboardInterrupt
+            return progress
+
+        known, prepared = {}, nfl_model.prepare(self.games, self.plays, SEASON, 9)
+        with self.assertRaises(KeyboardInterrupt):
+            nfl_model.train(prepared, known, stop_at(3))
+        self.assertEqual(len(known), 3)
+        nfl_model.train(prepared, known)
+        # A late stop still counts, also when every week was already known.
+        with self.assertRaises(KeyboardInterrupt):
+            nfl_model.train(prepared, known, stop_at(None))
+
+    def test_effects_use_home_and_away_rows_alike(self):
+        forest = mock.Mock(predict=lambda x: np.zeros(len(x)), feature_importances_=np.zeros(17))
+        forest.predict = mock.Mock(side_effect=lambda x: np.zeros(len(x)))
+        x = np.random.default_rng(0).normal(size=(1710, 17))
+        x[:, 16] = np.arange(1710) % 2
+        nfl_model._effects(forest, x)
+        self.assertAlmostEqual(forest.predict.call_args_list[0].args[0][:, 16].mean(), 0.5, delta=0.01)
+
+    def test_the_ridge_yardstick_matches_scikit_learn(self):
         from sklearn.linear_model import Ridge
         from sklearn.preprocessing import StandardScaler
 
         rng = np.random.default_rng(1)
         x, y = rng.normal(5, 3, (300, 6)), rng.normal(22, 9, 300)
         z = StandardScaler().fit(x)
-        reference = Ridge(nfl_model.RIDGE_PENALTY).fit(z.transform(x), y).predict(z.transform(x))
-        np.testing.assert_allclose(nfl_model.Ridge.fit(x, y).predict(x), reference)
+        reference = Ridge(nfl_yardsticks.RIDGE_PENALTY).fit(z.transform(x), y).predict(z.transform(x))
+        np.testing.assert_allclose(nfl_yardsticks.Ridge.fit(x, y).predict(x), reference)
 
     def test_too_little_history_says_so(self):
         with self.assertRaisesRegex(ValueError, "enough NFL history"):

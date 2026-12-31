@@ -74,14 +74,23 @@ def model_panel(league: str, season: int, week: int, week_name: str, settings, s
     text, button = st.columns([4, 1], vertical_alignment="center")
     if button.button("Train", type="primary", key=f"_train_{league}", width="stretch"):
         bar = st.progress(0, text="Training...")
+        stop = st.empty()
+        # Any click interrupts the run. The model in use stays, and finished weeks are kept.
+        stop.button("Stop training", key=f"_stop_{league}")
         try:
             train(record, lambda value, message: bar.progress(min(max(int(value), 0), 100), text=message))
         except Exception as error:
             bar.empty()
+            stop.empty()
             st.error(f"Training stopped: {error}")
         else:
             st.session_state[f"_trained_{league}"] = True
             st.rerun()
+    if league == "nfl":
+        st.caption(
+            "The first training for a season or a new setting takes about a minute, because the forest is grown again for "
+            "every past week. After that only new or corrected weeks are, which takes a few seconds."
+        )
     if record is None:
         text.markdown(
             f"**No model has been trained for {week_name}, {season}.** Press Train to get predictions. "

@@ -2,7 +2,7 @@
 /* The phone app's page. It reads one weekly data file (phone_data.py), and Blood works out the
    plans, win chances and score ranges here on the phone. Nothing is trained and nothing is sent. */
 
-const VERSION = 1;
+const VERSION = 2;
 const LEAGUES = { nfl: "NFL", college: "College" };
 const SOURCES = {
   nfl: ["nflverse", "https://github.com/nflverse/nflverse-data"],
@@ -160,7 +160,7 @@ const EITHER = {
 const MODEL = { scores: number, from: text, to: text, average_points: number };
 const SHAPES = {
   nfl: has({
-    ...EITHER, model: has({ ...MODEL, ridge_penalty: number, history_games: number, half_life_games: number }), range_held: orNull(number),
+    ...EITHER, model: has({ ...MODEL, trees: number, min_leaf: number, split_inputs: number, history_games: number, half_life_games: number }), range_held: orNull(number),
     by_season: all(has({ Season: text, "This model": number, "Betting line": number, "League average": number, Games: number })),
     calibration: all(has({ "Average chance": orNull(number), "Actually won": orNull(number), Games: number })),
   }),
@@ -173,7 +173,8 @@ const SHAPES = {
 /** Throws a plain sentence when a data file can't be trusted. */
 function check(file) {
   if (!file || typeof file !== "object") throw new Error("The data file is damaged.");
-  if (file.version !== VERSION) throw new Error("The new data needs a newer version of this app.");
+  if (file.version > VERSION) throw new Error("The new data needs a newer version of this app.");
+  if (file.version !== VERSION) throw new Error("This data was made for an older version of this app.");
   if (!file.nfl && !file.college) throw new Error("The data file is empty.");
   if (!instant(file.created)) throw new Error("The data file is damaged.");
   for (const name of Object.keys(LEAGUES)) {
@@ -470,10 +471,9 @@ function accuracySection(d) {
 function methodSection(d) {
   const m = d.model, sum = "\\sum_{i=1}^{n}";
   const nfl = [
-    prose("p", `Each team's score is predicted by ridge regression on $k = ${d.importance.length}$ inputs $x$, each scaled to mean 0 and spread 1:`),
-    math("\\hat{s} = \\bar{s} + \\sum_{j=1}^{k} \\beta_j x_j", true),
-    math("\\beta = \\arg\\min_{b} \\sum_t (s_t - \\bar{s} - x_t^{\\top} b)^2 + \\lambda \\lVert b \\rVert^2", true),
-    prose("p", `Here $\\bar{s} = ${m.average_points.toFixed(1)}$ and $\\lambda = ${m.ridge_penalty}$. Form is each team's last ${m.history_games} games, where a game counts half as much as one ${m.half_life_games} games later:`),
+    prose("p", `Each team's score is predicted by a random forest: the average of $B = ${m.trees}$ decision trees, each grown on a random sample of past scores, with $k = ${d.importance.length}$ inputs $x$. Every split looks at ${m.split_inputs} random inputs and every leaf keeps at least ${m.min_leaf} scores:`),
+    math("\\hat{s} = \\frac{1}{B} \\sum_{b=1}^{B} T_b(x)", true),
+    prose("p", `The average score learned from was ${m.average_points.toFixed(1)}. Form is each team's last ${m.history_games} games, where a game counts half as much as one ${m.half_life_games} games later:`),
     math(`w_g = 2^{-g/${m.half_life_games}}`, true),
   ];
   const college = [
@@ -487,7 +487,7 @@ function methodSection(d) {
     prose("p", "A plan's survival is the product of its picks' chances, and the best plan is the exact maximum over every allowed assignment of teams to weeks:"),
     math("\\max_{\\text{picks}} \\; \\prod_{w} \\prod_{t \\in \\text{picks}_w} p_{t,w}", true),
     prose("p", "This treats games as independent."),
-    table(league === "nfl" ? "What moves a prediction: points added when an input is one typical change above average." : "How much each input matters to the forest (shares of 1).",
+    table(league === "nfl" ? "What moves a prediction: points added when an input rises from half a typical change below its average to half above." : "How much each input matters to the forest (shares of 1).",
       ["Input", league === "nfl" ? "Points" : "Share"], d.importance.map(([name, value]) => [name, fixed(value, league === "nfl" ? 2 : 3)])));
 }
 

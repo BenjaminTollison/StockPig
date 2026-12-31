@@ -16,6 +16,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import cfb_data  # noqa: E402
 import college_report  # noqa: E402
 import nfl_data  # noqa: E402
+import nfl_model  # noqa: E402
 import nfl_report  # noqa: E402
 import phone_data  # noqa: E402
 import pickem  # noqa: E402
@@ -33,6 +34,8 @@ class Folders(unittest.TestCase):
         self.folder = Path(folder.name)
         for module, name in ((training, "SETTINGS_DIR"), (training, "MODELS_DIR"), (pickem, "SETTINGS_DIR")):
             self.patch(module, name, self.folder / name.lower())
+        # A small forest: these tests are about when training happens, not how well it predicts.
+        self.patch(nfl_model, "TREES", 4)
 
     def patch(self, target, name, value):
         patch = mock.patch.object(target, name, value)
@@ -86,7 +89,9 @@ class SavedModelTests(Folders):
         self.assertEqual(training.load_model("nfl", self.find(2026, 5)), {"weights": [1, 2]})
         folder = training.MODELS_DIR / "nfl"
         (folder / "broken.json").write_text("{")
-        with mock.patch.object(training, "MADE_WITH", "another version"):
+        with mock.patch.dict(training.MODEL_VERSION, {"college": 99}):
+            self.assertEqual(self.find(2026, 5), record)
+        with mock.patch.dict(training.MODEL_VERSION, {"nfl": 99}):
             self.assertIsNone(self.find(2026, 5))
         with self.assertLogs(training.log):
             self.assertEqual(self.find(2026, 5), record)
@@ -339,6 +344,21 @@ class PageTests(Folders):
         self.patch(predictor_core_gpu, "load_schedule", with_move)
         with self.assertRaisesRegex(LookupError, "no model has been trained"):
             phone_data.college(2026, 7)
+
+    def test_stopping_nfl_training_saves_no_model_but_keeps_finished_weeks(self):
+        def stop(done, total):
+            if done == 2:
+                raise KeyboardInterrupt
+
+        settings = NflTraining()
+        games, plays = nfl_data.load_games(check=False), nfl_report.load_plays(2026, settings)
+        with self.assertRaises(KeyboardInterrupt):
+            nfl_report.train(games, plays, 2026, 5, settings, progress=stop)
+        self.assertEqual(training._records("nfl"), [])
+        self.assertEqual(len(nfl_report._known_weeks()), 2)
+        (training.MODELS_DIR / "nfl" / "held_out.weeks").write_bytes(b"damaged")
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(nfl_report._known_weeks(), {})
 
     def test_the_simulator_uses_the_kept_files_for_every_week(self):
         remote = release_files._remote_file

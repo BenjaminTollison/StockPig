@@ -30,7 +30,7 @@ import pickem
 import training
 
 # Raise this when a change would confuse apps already installed: they refuse newer versions.
-VERSION = 1
+VERSION = 2
 EASTERN = ZoneInfo("America/New_York")
 
 
@@ -147,7 +147,8 @@ def nfl(season: int | None = None, week: int | None = None) -> dict:
             [row["Input"], float(row["Points per typical change"])] for _, row in result.effects.iterrows()
         ],
         "model": {
-            "ridge_penalty": nfl_model.RIDGE_PENALTY, "history_games": used.history_games,
+            "trees": nfl_model.TREES, "min_leaf": nfl_model.MIN_LEAF,
+            "split_inputs": max(int(nfl_model.MAX_FEATURES * len(nfl_model.FEATURES)), 1), "history_games": used.history_games,
             "half_life_games": used.half_life_games, "scores": result.training["scores"],
             "from": f"{result.training['from'][0]} {nfl_model.week_name(*result.training['from'])}",
             "to": f"{result.training['to'][0]} {nfl_model.week_name(*result.training['to'])}",

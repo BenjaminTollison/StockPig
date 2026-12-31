@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pandas as pd
 import streamlit as st
 
@@ -40,8 +42,16 @@ def nfl_week(season: int, week: int, settings) -> nfl_report.NflWeek | None:
     def train(previous, progress):
         progress(10, "Loading the plays...")
         plays = _plays(seasons, version)
-        progress(50, "Training, then testing on every past week...")
-        nfl_report.train(_games(version[:1]), plays, season, week, settings, previous)
+        progress(5, "Growing the forest...")
+        started = None
+
+        def tested(done: int, total: int) -> None:
+            nonlocal started
+            started = started or time.monotonic()
+            left = "" if done < 2 else f", about {(time.monotonic() - started) / done * (total - done):.0f} seconds left"
+            progress(5 + 95 * done // max(total, 1), f"Testing it on past weeks: {done} of {total}{left}")
+
+        nfl_report.train(_games(version[:1]), plays, season, week, settings, previous, tested)
 
     record = model_panel("nfl", season, week, nfl_model.week_name(season, week), settings, load_games(), train)
     made = None

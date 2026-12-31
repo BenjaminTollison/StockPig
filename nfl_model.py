@@ -1,10 +1,9 @@
 """NFL score predictions from play-by-play, using only games before the chosen week.
 
 Each team's points are predicted from its own recent offence, the opponent's recent
-defence, home field, and opponent-adjusted ratings, with a ridge regression. In
-walk-forward tests that did as well as or better than the random forest the college
-pages use, and it is quick enough to refit for every past week. Those week-by-week
-refits give the honest errors behind the win chances and score ranges.
+defence, home field, and opponent-adjusted ratings, with a random forest. The forest is
+grown again before every past week, from only the games before it. Those held-out
+predictions give the honest errors behind the win chances and score ranges.
 
 No page code and no downloads here: see nfl_data.py and pages/nfl_scores.py.
 """
@@ -12,22 +11,32 @@ No page code and no downloads here: see nfl_data.py and pages/nfl_scores.py.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
+import os
 import time
 
 import numpy as np
 import pandas as pd
 import polars as pl
+import sklearn
+from sklearn.ensemble import RandomForestRegressor
 
 import blood_stats
 import score_outcomes
 from training import NflTraining
 
-# These and training.NflTraining's defaults were chosen by walk-forward error on 2023-2025. An earlier, rougher comparison (ridge against
-# random forest, and how many games to look back) also included 2026. Most alternatives
-# were within 0.05 points of each other, so none of these values is critical.
+# Leaf size and inputs per split were chosen by walk-forward error on 2017-2023. Before that, a
+# rough check of three forests had used some 2024-2026 games. The form and rating settings are
+# older: they were chosen on 2023-2025.
+# With 1,000 trees, another seed moves a win chance by 0.3 points as a rule, and by 0.5 in the
+# game that moves most (standard deviations, 2026 Week 17). With 500 it is 0.45 and 1.0.
+TREES = 1000
+MIN_LEAF = 70
+MAX_FEATURES = 0.2
+SEED = 42
+THREADS = min(4, os.cpu_count() or 1)
 TEST_SEASONS = 2             # earlier seasons with held-out predictions, plus the season so far
 MIN_HISTORY_GAMES = 4
-RIDGE_PENALTY = 300.0
 RATING_PENALTY = 4.0
 RATING_HALF_LIFE_WEEKS = 10.0
 LAST_WEEK = 22               # the Super Bowl
@@ -331,26 +340,38 @@ def build_inputs(
 # Model
 # =============================================================================
 
-@dataclass
-class Ridge:
-    mean: np.ndarray
-    scale: np.ndarray
-    weights: np.ndarray
-    average: float
+def grow_forest(x: np.ndarray, y: np.ndarray, trees: int | None = None, seed: int = SEED) -> RandomForestRegressor:
+    forest = RandomForestRegressor(
+        trees or TREES, min_samples_leaf=MIN_LEAF, max_features=MAX_FEATURES, random_state=seed, n_jobs=THREADS
+    ).fit(x, y)
+    # Threads add up the trees in any order, which changes the last digits from run to run.
+    forest.n_jobs = 1
+    return forest
 
-    @classmethod
-    def fit(cls, x: np.ndarray, y: np.ndarray) -> Ridge:
-        mean, scale = x.mean(axis=0), x.std(axis=0)
-        scale = np.where(scale > 0, scale, 1.0)
-        z = (x - mean) / scale
-        average = float(y.mean())
-        weights = np.linalg.solve(
-            z.T @ z + RIDGE_PENALTY * np.eye(x.shape[1]), z.T @ (y - average)
-        )
-        return cls(mean, scale, weights, average)
 
-    def predict(self, x: np.ndarray) -> np.ndarray:
-        return np.maximum(self.average + ((x - self.mean) / self.scale) @ self.weights, 0.0)
+def _fingerprint(x: np.ndarray, y: np.ndarray, asked: np.ndarray) -> str:
+    """Names one refit by everything that decides its predictions. The forest reads float32."""
+    settings = (TREES, MIN_LEAF, MAX_FEATURES, SEED, sklearn.__version__, x.shape, asked.shape)
+    found = hashlib.sha256(repr(settings).encode())
+    for part in (x.astype(np.float32), y.astype(float), asked.astype(np.float32)):
+        found.update(np.ascontiguousarray(part))
+    return found.hexdigest()
+
+
+def _effects(forest: RandomForestRegressor, x: np.ndarray) -> pd.DataFrame:
+    """How much each input matters, and which way it moves the prediction."""
+    mean, spread = x.mean(axis=0), x.std(axis=0)
+    # Rows alternate home and away, so an odd step keeps both.
+    sample = x[:: len(x) // 400 | 1]
+    moved = []
+    for place in range(x.shape[1]):
+        low, high = sample.copy(), sample.copy()
+        low[:, place], high[:, place] = mean[place] - spread[place] / 2, mean[place] + spread[place] / 2
+        moved.append((forest.predict(high) - forest.predict(low)).mean())
+    return pd.DataFrame({
+        "Input": list(FEATURES.values()), "Importance": forest.feature_importances_,
+        "Points per typical change": moved, "Average": mean, "Typical change": spread,
+    })
 
 
 def _learn_from(rows: pd.DataFrame, usable: np.ndarray, season: int, order: int, seasons: int) -> np.ndarray:
@@ -358,19 +379,36 @@ def _learn_from(rows: pd.DataFrame, usable: np.ndarray, season: int, order: int,
 
 
 def walk_forward(
-    rows: pd.DataFrame, x: np.ndarray, season: int, seasons: int = NflTraining().train_seasons
+    rows: pd.DataFrame, x: np.ndarray, season: int, seasons: int = NflTraining().train_seasons,
+    known: dict[str, np.ndarray] | None = None, progress=None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Predict every past week from only the weeks before it; also the plain average."""
+    """Predict every past week from only the weeks before it; also the plain average.
+
+    ``known`` holds earlier refits by fingerprint and gains the new ones as they finish, so
+    a stopped run carries on where it was. ``progress(done, total)`` is told about new refits.
+    """
+    known = {} if known is None else known
     points = rows["points"].to_numpy(float)
     ready = ~np.isnan(x).any(axis=1)
     usable = ready & ~np.isnan(points)
     predicted = np.full(len(rows), np.nan)
     average = np.full(len(rows), np.nan)
     tested = usable & (rows["season"] >= season - TEST_SEASONS).to_numpy()
+    weeks = []
     for (year, _), indexes in rows[tested].groupby(["season", "week"]).groups.items():
         past = _learn_from(rows, usable, year, rows["order"][indexes[0]], seasons)
-        predicted[indexes] = Ridge.fit(x[past], points[past]).predict(x[indexes])
         average[indexes] = points[past].mean()
+        weeks.append((indexes, past, _fingerprint(x[past], points[past], x[indexes])))
+    new = [week for week in weeks if week[2] not in known]
+    for done, (indexes, past, name) in enumerate(new):
+        if progress:
+            progress(done, len(new))
+        known[name] = grow_forest(x[past], points[past]).predict(x[indexes])
+    # Also the last chance to stop before anything is saved, even when no week was new.
+    if progress:
+        progress(len(new), len(new))
+    for indexes, _, name in weeks:
+        predicted[indexes] = known[name]
     return predicted, average
 
 
@@ -499,7 +537,8 @@ class Prepared:
 class Trained:
     """Everything learned from past games: what the Train button saves."""
 
-    model: Ridge
+    model: RandomForestRegressor
+    effects: pd.DataFrame
     # One row per held-out game.
     tested: pd.DataFrame
     accuracy: pd.DataFrame
@@ -523,7 +562,7 @@ def prepare(
     )
 
 
-def train(prepared: Prepared) -> Trained:
+def train(prepared: Prepared, known: dict[str, np.ndarray] | None = None, progress=None) -> Trained:
     """Fit the model and test it on every past week. Uses only games before the prepared week."""
     clock = time.perf_counter()
     rows, x, season, week = prepared.rows, prepared.x, prepared.season, prepared.week
@@ -533,9 +572,9 @@ def train(prepared: Prepared) -> Trained:
     learn = _learn_from(rows, usable, season, prepared.target, seasons)
     if learn.sum() < 200:
         raise ValueError(f"There isn't enough NFL history before {season} {week_name(season, week)}.")
-    model = Ridge.fit(x[learn], points[learn])
+    model = grow_forest(x[learn], points[learn])
     fitted = time.perf_counter()
-    predicted, average = walk_forward(rows, x, season, seasons)
+    predicted, average = walk_forward(rows, x, season, seasons, known, progress)
 
     past = _wide(rows, expected=predicted, average=average, points=points).dropna().reset_index(drop=True)
     past = past.rename(columns={"points_home": "home_score", "points_away": "away_score"})
@@ -553,11 +592,11 @@ def train(prepared: Prepared) -> Trained:
         "scores": int(learn.sum()),
         "from": learned.iloc[0].tolist(),
         "to": learned.iloc[-1].tolist(),
-        "average_points": model.average,
+        "average_points": float(points[learn].mean()),
     }
-    return Trained(model, past, _accuracy(past), calibration, held, facts, {
-        "Fit the model": fitted - clock,
-        "Refit for every past week": refitted - fitted,
+    return Trained(model, _effects(model, x[learn]), past, _accuracy(past), calibration, held, facts, {
+        "Grow the forest": fitted - clock,
+        "Grow it again for past weeks": refitted - fitted,
         "Check past win chances": time.perf_counter() - refitted,
     })
 
@@ -587,12 +626,7 @@ def predict(prepared: Prepared, trained: Trained) -> Forecast:
         calibration=trained.calibration,
         range_held=trained.range_held,
         team_stats=prepared.team_stats,
-        effects=pd.DataFrame({
-            "Input": list(FEATURES.values()),
-            "Points per typical change": trained.model.weights,
-            "Average": trained.model.mean,
-            "Typical change": trained.model.scale,
-        }),
+        effects=trained.effects,
         training=trained.facts,
         seconds={
             **prepared.seconds, **{name + " (when trained)": value for name, value in trained.seconds.items()},

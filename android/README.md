@@ -17,7 +17,7 @@ Each league has its own tab, its own predictions and its own pick'em settings.
 Needs JDK 17 and the Android SDK (platform 36).
 
 ```bash
-uv run python phone_data.py android/starter/week.json   # optional: data packed with the app
+uv run python phone_data.py android/starter/week.json   # optional: data packed with the app; make it again after updating
 cd android
 ./gradlew :app:assembleDebug
 ```

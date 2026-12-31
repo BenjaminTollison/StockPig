@@ -4,11 +4,14 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import unittest
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import phone_data  # noqa: E402
 
 
 def league(name: str) -> dict:
@@ -39,7 +42,7 @@ def league(name: str) -> dict:
         "model": {"scores": 60, "from": "2025 Week 1", "to": "2026 Week 16", "average_points": 22.0},
     }
     if nfl:
-        made["model"] |= {"ridge_penalty": 300.0, "history_games": 24, "half_life_games": 6.0}
+        made["model"] |= {"trees": 500, "min_leaf": 70, "split_inputs": 3, "history_games": 24, "half_life_games": 6.0}
         made["range_held"] = 0.8
         made["by_season"] = [{"Season": "2026", "This model": 7.0, "Betting line": 6.9, "League average": 8.0, "Games": 30}]
         made["calibration"] = [{"Average chance": 0.4, "Actually won": 0.5, "Games": 30}]
@@ -53,7 +56,7 @@ def league(name: str) -> dict:
 class PhonePageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        file = {"version": 1, "created": "2026-12-31T12:00:00Z", "nfl": league("nfl"), "college": league("college")}
+        file = {"version": phone_data.VERSION, "created": "2026-12-31T12:00:00Z", "nfl": league("nfl"), "college": league("college")}
         done = subprocess.run(
             ["node", str(ROOT / "tests" / "page_runner.mjs")], input=json.dumps(file), capture_output=True, text=True, timeout=60,
         )
@@ -79,6 +82,13 @@ class PhonePageTests(unittest.TestCase):
         # Two seconds before, one second before, just after; then a timer waits for the next kickoff.
         self.assertEqual(self.results["kickoff"], ["Week 17", "Week 17", "Week 18", 1])
         self.assertEqual(self.results["replay_timers"], 0)
+
+    def test_the_app_and_its_packed_data_share_one_version(self):
+        script = (ROOT / "android/app/src/main/assets/app.js").read_text()
+        self.assertIn(f"const VERSION = {phone_data.VERSION};", script)
+        packed = ROOT / "android/starter/week.json"
+        if packed.exists():
+            self.assertEqual(json.loads(packed.read_text())["version"], phone_data.VERSION, "Make the starter file again")
 
     def test_nothing_is_called_certain(self):
         text = self.results["sure"]

@@ -154,9 +154,14 @@ if {game.home, game.away} <= set(result.team_stats.index):
     paper.table(compared, "What the model knows about each team.", **{game.away: ".3f", game.home: ".3f"})
 
 paper.section("Method")
-st.markdown("Each team's expected points come from a ridge regression on $k = 17$ standardised inputs:")
-st.latex(r"\hat{y} = \max\!\Big(0,\; \bar{y} + \sum_{j=1}^{k} \beta_j\,\frac{x_j - \mu_j}{\sigma_j}\Big),"
-         r"\qquad \beta = (Z^{\top}Z + \lambda I)^{-1} Z^{\top}(y - \bar{y}),\quad \lambda = %g" % nfl_model.RIDGE_PENALTY)
+st.markdown(
+    f"Each team's expected points come from a random forest: the average of $B = {nfl_model.TREES}$ decision trees on "
+    f"$k = {len(nfl_model.FEATURES)}$ inputs. Each tree is grown on its own random sample of past team scores, drawn with "
+    f"replacement. Every split looks at {max(int(nfl_model.MAX_FEATURES * len(nfl_model.FEATURES)), 1)} randomly chosen "
+    f"inputs, and every leaf keeps at least {nfl_model.MIN_LEAF} scores, so no prediction rests on a few odd games:"
+)
+st.latex(r"\hat{y}(x) = \frac{1}{B}\sum_{b=1}^{B} T_b(x), \qquad "
+         r"T_b(x) = \text{the average score in the leaf of tree } b \text{ that } x \text{ falls into}")
 st.markdown(
     f"Team form uses each team's last {settings.history_games} games at most. "
     f"A game counts half as much as one played {settings.half_life_games:g} games later:"
@@ -172,7 +177,7 @@ st.latex(r"H_i = \max\big(0, \mathrm{round}(\hat{y}^h + e^h_i)\big),\;"
 
 paper.section("Accuracy")
 st.markdown(
-    "Every past week was predicted using only the weeks before it. "
+    "Every past week was predicted by a forest of the same size, grown using only the weeks before it. "
     "All three rows cover the same games, and betting lines are the last ones published before "
     "kickoff. *Higher score won* is how often the team with the higher predicted score won, "
     "leaving out tied games and even predictions."
@@ -190,9 +195,10 @@ paper.table(
     **{"This model": ".2f", "Betting line": ".2f", "League average": ".2f"},
 )
 st.caption(
-    "The model's settings were chosen using the 2023 to 2025 seasons, so its results there are not "
-    "independent tests and may flatter it. 2026 is the fairest check, though an early rough "
-    "comparison of model types included it too."
+    "These seasons are a good test, but not an untouched one. The forest's leaf size and inputs per split were chosen on "
+    "2017 to 2023. An earlier rough check of three forests had used some games from 2024 to 2026, the settings for team form "
+    "and ratings were chosen on 2023 to 2025, and the number of trees was raised after seeing how much chance moved the "
+    "2026 Week 17 predictions."
 )
 paper.figure(charts.errors(result.errors.all_residuals), "Held-out errors, in three-point bands.")
 
@@ -204,15 +210,16 @@ if not result.calibration.empty:
     )
     st.markdown(f"The 80% score ranges held the real score {result.range_held:.0%} of the time. Scores are whole numbers, so about 80% is as close as they can aim.")
 
-paper.section("What moves the prediction")
+paper.section("What matters most")
 st.markdown(
-    "Points added when an input is one typical change (one standard deviation) higher than average. "
-    "Many inputs overlap, so read them together rather than one at a time."
+    "*Importance* is the share of the forest's improvement that came from splitting on an input. *Points* is how far the "
+    "average prediction moves when an input rises from half a typical change (standard deviation) below its average to half "
+    "above. Many inputs overlap, so read them together rather than one at a time."
 )
-effects = result.effects.sort_values("Points per typical change", key=abs, ascending=False)
 paper.table(
-    effects, "The model's weights, largest first.",
-    **{"Points per typical change": "+.2f", "Average": ".3f", "Typical change": ".3f"},
+    result.effects.sort_values("Importance", ascending=False).rename(columns={"Points per typical change": "Points"}),
+    "What the forest splits on, most important first.",
+    **{"Importance": ".3f", "Points": "+.2f", "Average": ".3f", "Typical change": ".3f"},
 )
 
 paper.section("Data and run time")

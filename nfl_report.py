@@ -6,8 +6,10 @@ No page code here.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import time
 
+import joblib
 import pandas as pd
 import polars as pl
 
@@ -16,7 +18,11 @@ import nfl_model
 import training
 from training import NflTraining
 
+log = logging.getLogger(__name__)
+
 LEAGUE = "nfl"
+# Past weeks' held-out predictions, about 60 for one season and set of settings.
+KEEP_WEEKS = 600
 
 
 @dataclass
@@ -38,14 +44,40 @@ def load_plays(season: int, settings: NflTraining) -> pl.DataFrame:
     return nfl_data.load_plays(nfl_model.seasons_needed(season, settings))
 
 
+def _known_weeks() -> dict:
+    """Held-out predictions from earlier training. They can always be worked out again."""
+    try:
+        return joblib.load(training.MODELS_DIR / LEAGUE / "held_out.weeks")
+    except FileNotFoundError:
+        return {}
+    except Exception as error:  # A damaged pickle can raise nearly anything.
+        log.warning("Ignoring the unreadable held-out predictions (%s).", error)
+        return {}
+
+
+def _keep_weeks(known: dict) -> None:
+    path = training.MODELS_DIR / LEAGUE / "held_out.weeks"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".new")
+    joblib.dump(dict(list(known.items())[-KEEP_WEEKS:]), temporary)
+    temporary.replace(path)
+
+
 def train(
     games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining,
-    previous: training.Record | None = None,
+    previous: training.Record | None = None, progress=None,
 ) -> training.Record:
     """Train for this week and save the model. Only the Train button calls this."""
     start = time.perf_counter()
     prepared = nfl_model.prepare(games, plays, season, week, settings)
-    trained = nfl_model.train(prepared)
+    known = _known_weeks()
+    had = len(known)
+    try:
+        trained = nfl_model.train(prepared, known, progress)
+    finally:
+        # Also when stopped partway: the finished weeks needn't be done again.
+        if len(known) > had:
+            _keep_weeks(known)
     model_row = trained.accuracy.iloc[0]
     last = trained.facts["to"]
     return training.save_model(

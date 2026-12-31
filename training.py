@@ -23,8 +23,8 @@ log = logging.getLogger(__name__)
 DATA = Path(__file__).resolve().parent / "data"
 SETTINGS_DIR = DATA / "settings"
 MODELS_DIR = DATA / "models"
-# Raise this when the same games and settings would now train a different model.
-MODEL_VERSION = 1
+# Raise a league's number when the same games and settings would now train a different model.
+MODEL_VERSION = {"college": 1, "nfl": 2}
 # Saved models per league; the oldest go first.
 KEEP = 12
 
@@ -107,8 +107,9 @@ def _write_text(path: Path, text: str) -> None:
 # Saved models
 # =============================================================================
 
-# Saved files only load in the versions that wrote them.
-MADE_WITH = f"model {MODEL_VERSION}, scikit-learn {sklearn.__version__}, Python {platform.python_version()}"
+def made_with(league: str) -> str:
+    """Saved files only load in the versions that wrote them."""
+    return f"model {MODEL_VERSION[league]}, scikit-learn {sklearn.__version__}, Python {platform.python_version()}"
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ class Record:
     results: dict
     # The settings and accuracy of the model it took over from, if there was one.
     previous: dict | None = None
-    made_with: str = MADE_WITH
+    made_with: str = ""
 
     def settings_of(self, league: str):
         return SETTINGS[league](**self.settings)
@@ -156,7 +157,7 @@ def save_model(league: str, season: int, week: int, settings, model, *, previous
     now = datetime.now(timezone.utc)
     record = Record(
         name=f"{int(season)}_{int(week):02d}_{now:%Y%m%dT%H%M%S%f}", season=int(season), week=int(week),
-        settings=asdict(settings), trained_at=now.isoformat(),
+        settings=asdict(settings), trained_at=now.isoformat(), made_with=made_with(league),
         previous=previous and {"settings": previous.settings, "accuracy": previous.accuracy}, **facts,
     )
     folder = MODELS_DIR / league
@@ -190,7 +191,7 @@ def _records(league: str) -> list[Record]:
         except (OSError, ValueError, TypeError) as error:
             log.warning("Ignoring the unreadable model record %s (%s).", path.name, error)
             continue
-        if record.made_with == MADE_WITH and path.with_suffix(".joblib").exists():
+        if record.made_with == made_with(league) and path.with_suffix(".joblib").exists():
             found.append(record)
     return sorted(found, key=lambda record: record.trained_at, reverse=True)
 
