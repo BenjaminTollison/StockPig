@@ -17,6 +17,7 @@ export const GAME_COLUMNS = [
   "game_id", "season", "week", "season_type", "start_date", "completed", "home_id", "home_team", "home_conference", "home_division", "home_points",
   "away_id", "away_team", "away_conference", "away_division", "away_points", "conference_game", "neutral_site", "notes",
 ];
+export const GAME_EXTRAS = [];
 export const TEAMS = {
   333: ["Alabama", "ALA"], 8: ["Arkansas", "ARK"], 2: ["Auburn", "AUB"], 57: ["Florida", "FLA"], 61: ["Georgia", "UGA"],
   96: ["Kentucky", "UK"], 99: ["LSU", "LSU"], 344: ["Mississippi State", "MSST"], 142: ["Missouri", "MIZ"], 201: ["Oklahoma", "OU"],
@@ -387,6 +388,10 @@ export const finished = (games, season, week, conference) => games
   .filter(game => game.season === season && game.week < week && game.score[0] !== null && game.score[1] !== null && (!conference || (game.conference && game.sec[0] && game.sec[1])))
   .map(game => ({ home: String(game.home), away: String(game.away), score: game.score }));
 
+/** A season's games as live.js follows them: those the app shows. Our numbers for games and teams are ESPN's own. */
+export const followed = games => games.filter(game => predictedGame(game) && game.start !== null).map(game => ({
+  id: String(game.id), kickoff: game.start, final: game.score[0] !== null && game.score[1] !== null, teams: [String(game.home), String(game.away)], espn: String(game.id), by: "id", sides: [String(game.home), String(game.away)],
+}));
 /** The games with a final score, among those the app shows. */
 export const counted = games => games.filter(game => predictedGame(game) && game.score[0] !== null && game.score[1] !== null).length;
 

@@ -97,6 +97,8 @@ const correct = async change => {
   return [found.trials.length, found.old, found.kept, (await ask("best", "nfl")).corrected];
 };
 out.future = await correct(rows => { rows.findLast(game => game.home_score === null).spread_line = 9; });
+// ESPN's numbers for the games, which the app keeps since the live scores, aren't results.
+out.numbered = await correct(rows => { rows.forEach((game, i) => { game.espn = String(i); }); });
 // A week after the time frame has no part in the search, but the best settings are checked on it.
 out.check_week = await correct(rows => { rows.find(game => game.season === 2026 && game.week === 13).home_score += 30; });
 // A season that only some of the trials learned from.

@@ -21,6 +21,10 @@ beside the actual scores.
   and less often after a server refuses. The Refresh button asks at once, each file at most once a minute,
   and never trains. Only the needed columns are downloaded. Models
   and settings stay on the phone; GitHub and ESPN can see its IP address, as with any download.
+- While a game is due or under way, the league on screen also asks ESPN's scoreboard for its score, with
+  one request every five minutes. That feed isn't documented, so a game is matched by ESPN's own number and both teams, and
+  anything unexpected is left out. These scores are only shown (`model/live.js`): results, accuracy, rankings,
+  plans and training come from nflverse and SportsDataverse alone.
 - A failed download, a stopped run, a saved piece the phone can't read back or closing the app midway leaves the last good data and model in use.
 
 ## Build
@@ -63,6 +67,7 @@ the other way round. Uninstalling removes the trained models and settings on the
 | `app/src/main/assets/app.js`, `style.css` | the pages |
 | `app/src/main/assets/model/brain.js` | data, saved models, training and reports; runs in its own worker |
 | `app/src/main/assets/model/nfl.js`, `college.js` | each league's inputs, as in `nfl_model.py` and `predictor_core_gpu.py` |
+| `app/src/main/assets/model/live.js` | scores of games under way, for showing only |
 | `app/src/main/assets/model/learn.js`, `ranking.js` | training runs, and team rankings as in `rankings.py` |
 | `../blood/forest/`, `../blood/stockpig.wasm` | the random forest and other heavy arithmetic, in Blood |
 | `app/src/main/assets/lib/parquet.js` | reads the published files: hyparquet and fzstd (MIT), bundled with esbuild |

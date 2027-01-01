@@ -400,18 +400,69 @@ const alone = await open({ ...usual, refresh: { changed: false, problem: "no con
 results.offline = [alone.text(), await alone.gear()];
 results.damaged = (await open({ ...usual, report: new Error("There is no schedule yet.") }, now)).text();
 
+// A game under way, one that is over at ESPN and one that is put off, in both leagues' ways of listing games.
+const scores = structuredClone(file), noon = Date.parse("2026-12-31T20:00:00Z");
+Object.assign(scores.nfl.games[0], { kickoff: "2026-12-31T18:00Z" });
+Object.assign(scores.nfl.games[1], { kickoff: "2026-12-31T15:00Z" });
+const teams = scores.nfl.games.map(game => [game.home, game.away]), entry = (more, which = 0) => ({ teams: teams[which], at: noon, kickoff: 1, score: [21, 14], live: true, over: false, stop: false, text: "3rd quarter, 6:59 left", ...more }), [one, other] = scores.nfl.games.map(game => game.game_id);
+const game_lines = app => app.all(e => e.tag === "svg" && /^Chance of each/.test(e.attributes["aria-label"])).map(svg => ["live", "actual"].map(kind => svg.children.filter(e => e instanceof Element && e.attributes.class === kind).length));
+let fed = { failed: false, asked: true, games: { [one]: entry(), [other]: entry({ live: false, over: true, stop: true, score: [20, 23], text: "final, after overtime" }, 1) } };
+const watching = await open({ ...usual, refresh: { ...quiet, checked: noon }, report: league => scores[league], liveScores: league => (league === "nfl" ? fed : { games: {}, failed: false }) }, noon);
+results.live = [watching.text(), game_lines(watching)];
+await watching.choose("Game", 1);
+results.live.push(watching.text(), game_lines(watching));
+await watching.press("Team rankings");
+results.live.push(watching.text());
+await watching.press("Survival report");
+results.live.push(watching.text());
+await watching.press("Score Predictor");
+// The phone slept: the old score is no longer live. Then the feed fails.
+await watching.choose("Game", 0);
+results.live.push(watching.text());
+fed = { ...fed, failed: true };
+await watching.press("Refresh");
+results.live.push(watching.text());
+fed = { failed: false, asked: true, games: { [one]: entry({ live: false, stop: true, score: null, text: "postponed" }) } };
+await watching.press("Refresh");
+results.live.push(watching.text());
+results.live_questions = watching.questions.filter(([name]) => name === "liveScores");
+// The feed isn't asked about the league that isn't shown.
+const bowl_scores = structuredClone(bowls);
+bowl_scores.college.games[1].kickoff = "2026-12-31T18:00Z";
+const bowl_page = await open({ ...usual, report: league => bowl_scores[league], liveScores: league => (league === "college" ? { failed: false, games: { [bowl_scores.college.games[1].game_id]: entry({ teams: [bowl_scores.college.games[1].home, bowl_scores.college.games[1].away] }) } } : { games: {} }) }, noon);
+results.live_bowls = await bowl_page.tab("college");
+// The last bowl is under way: the season isn't over yet.
+const final_bowl = structuredClone(bowl_scores);
+final_bowl.college.games = final_bowl.college.games.slice(1, 2);
+final_bowl.college.postseason.undecided = [];
+results.final_bowl = await (await open({ ...usual, report: league => final_bowl[league], liveScores: { failed: false, games: { [final_bowl.college.games[0].game_id]: entry({ teams: [final_bowl.college.games[0].home, final_bowl.college.games[0].away] }) } } }, noon)).tab("college");
+// The teams of a listed game changed since ESPN was asked.
+results.swapped = (await open({ ...usual, report: league => scores[league], liveScores: { failed: false, games: { [one]: entry({ teams: [...teams[0]].reverse() }) } } }, noon)).text();
+// The person goes to the other league, or to Settings, while the button's answer is on its way.
+results.left = [];
+for (const away of [page => page.tab("college"), page => page.gear()]) {
+  let answered;
+  const leaving = await open({ ...usual, refresh: (league, tell, pressed) => (pressed ? new Promise(done => { answered = done; }) : quiet), liveScores: { games: {}, failed: false } }, noon);
+  await leaving.press("Refresh");
+  await away(leaving);
+  const before = leaving.questions.length;
+  answered(quiet);
+  await settled();
+  results.left.push(leaving.questions.slice(before));
+}
+
 // The button: what it says for each outcome, and that it waits while it asks and never trains.
 results.pressed = [];
 const later_on = now + 3_600_000, said_now = { changed: false, problem: null, checked: now, asked: 2, until: 0, results: 0 };
 for (const answer of [{ ...said_now, changed: true, results: 2 }, { ...said_now, changed: true }, said_now, { ...said_now, asked: 0 }, { ...said_now, problem: "no connection" }, { ...said_now, asked: 0, problem: "the server is busy (429)", until: later_on }]) {
-  const pressing = await open({ ...usual, refresh: (league, tell, pressed) => (pressed ? answer : quiet) }, now);
+  const pressing = await open({ ...usual, refresh: (league, tell, pressed) => (pressed ? answer : quiet), liveScores: { games: {}, failed: false } }, now);
   await pressing.press("Refresh");
   const texts = [pressing.text()];
   for (const name of ["Team rankings", "Survival report"]) { await pressing.press(name); texts.push(pressing.text()); }
-  results.pressed.push([texts.map(text => /Results checked (?:(?! Refresh ).)*/.exec(text)?.[0]), pressing.questions.filter(([name]) => !["report", "refresh"].includes(name)).length]);
+  results.pressed.push([texts.map(text => /Results checked (?:(?! Refresh ).)*/.exec(text)?.[0]), pressing.questions.filter(([name]) => !["report", "refresh", "liveScores"].includes(name)).length]);
 }
 let reply;
-const busy_page = await open({ ...usual, refresh: (league, tell, pressed) => (pressed ? new Promise(done => { reply = done; }) : quiet) }, now);
+const busy_page = await open({ ...usual, refresh: (league, tell, pressed) => (pressed ? new Promise(done => { reply = done; }) : quiet), liveScores: { games: {}, failed: false } }, now);
 await busy_page.press("Refresh");
 const button = busy_page.all(e => e.tag === "button" && /^Checking/.test(e.textContent))[0];
 results.pressing = ["disabled" in button.attributes, await busy_page.press("Refresh")];
@@ -420,7 +471,7 @@ await settled();
 results.pressing.push(busy_page.text().includes("Nothing new."), await busy_page.press("Refresh"));
 
 // Offline from the start: what the button says replaces "Checking".
-const cut_off = await open({ ...usual, refresh: { ...said_now, checked: 0, problem: "no connection" } }, now);
+const cut_off = await open({ ...usual, refresh: { ...said_now, checked: 0, problem: "no connection" }, liveScores: { games: {}, failed: false } }, now);
 await cut_off.press("Refresh");
 results.cut_off = cut_off.find(e => e.attributes.id === "fresh-nfl").textContent;
 

@@ -23,7 +23,7 @@ const remote = (key, etag, size) => ({
 const WORK = {
   grow: job => engine.grow(job),
   async read({ league, plays, key, etag, size }) {
-    const model = LEAGUES[league], columns = await readColumns(remote(key, etag, size), plays ? model.PLAY_COLUMNS : model.GAME_COLUMNS);
+    const model = LEAGUES[league], columns = await readColumns(remote(key, etag, size), ...(plays ? [model.PLAY_COLUMNS] : [model.GAME_COLUMNS, model.GAME_EXTRAS]));
     return plays ? model.addUp(columns) : model.readGames(columns);
   },
 };

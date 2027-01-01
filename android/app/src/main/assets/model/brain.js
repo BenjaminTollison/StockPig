@@ -3,13 +3,14 @@
 
 import * as engine from "./engine.js";
 import * as nfl from "./nfl.js";
-import { layoutOf } from "./files.js";
+import { extrasOf, layoutOf } from "./files.js";
 import * as college from "./college.js";
 import * as learn from "./learn.js";
 import * as ranking from "./ranking.js";
 import * as trying from "./backtest.js";
 import * as optimal from "./optimize.js";
 import * as store from "./store.js";
+import * as live from "./live.js";
 
 const LEAGUES = { nfl, college };
 // Raise this when saved models or files from before can't be used any more.
@@ -168,11 +169,37 @@ async function finalsOf(league) {
   return LEAGUES[league].counted(rows.filter(game => game.season === season));
 }
 
+/** Scores of games under way, for showing only: {games: {id: entry}, failed, asked}. ESPN is asked once at most, and only when a game is due or under way. */
+async function liveScores(league, pressed = false) {
+  const now = Date.now(), season = await currentSeason(league), rows = (await rowsOf(league === "nfl" ? "nfl-games" : `college-games-${season}`))?.rows || [];
+  const followed = LEAGUES[league].followed(rows.filter(game => game.season === season)), kept = await store.getOr("settings", "live-" + league);
+  const said = { games: live.stillGood(kept?.games || {}, followed, now), failed: !!kept?.failed, asked: false }, day = live.dayOf(followed, said.games, now);
+  if (day) {
+    try {
+      const answer = await fetch(`/remote/live-${league}-${day}/json${pressed === true ? "?pressed=1" : ""}`);
+      // Asked a moment ago, or ESPN wants to be left alone: what is known stays.
+      if (answer.status === 503) return said;
+      said.asked = true;
+      if (answer.status !== 200) throw new Error(`ESPN's scoreboard didn't load (${answer.status}).`);
+      const found = live.readScores(await answer.json(), followed, now);
+      said.games = { ...Object.fromEntries(Object.entries(said.games).filter(([, entry]) => entry.stop)), ...found };
+      said.failed = false;
+    } catch (error) {
+      // Everything else works without them.
+      console.warn("live", error);
+      said.failed = true;
+    }
+  } else said.failed = false;
+  await store.put("settings", "live-" + league, { games: said.games, failed: said.failed }).catch(problem => console.warn("live", problem));
+  return said;
+}
+
 async function update(league, key, old, said) {
   const kept = await rowsOf(key), looked = await store.getOr("settings", "looked-" + key);
   const standIn = anyUnread([key]);
   // A finished season is corrected now and then: once a day is enough, unless its copy needs replacing.
   if (old && kept && !standIn && looked && Date.now() - looked < DAY) return;
+  const behind = (kept?.extras || 0) < extrasOf(key);
   try {
     const found = await (await fetch(`/remote/${key}/check${said.pressed && !old ? "?pressed=1" : ""}`)).json();
     if (found.problem) said.problem = found.problem;
@@ -180,7 +207,7 @@ async function update(league, key, old, said) {
     if (found.state === "wait") said.until = Math.max(said.until || 0, found.until || 0); else if (!old) said.asked++;
     if (found.state !== "ok") return;
     if (old) await store.put("settings", "looked-" + key, Date.now());
-    if (found.etag === kept?.etag) {
+    if (found.etag === kept?.etag && !behind) {
       // The copy shipped with the app is the current one, so it replaces the one that can't be read.
       if (standIn) {
         const file = { ...kept, version: layoutOf(key) };
@@ -192,7 +219,7 @@ async function update(league, key, old, said) {
     if (!reader || reader.stopped) reader = new Crew(1);
     const rows = await reader.run("read", { league, plays: key.includes("-plays-"), key, etag: found.etag, size: found.size });
     if (!rows.length) throw new Error("The published file is empty.");
-    const file = { version: layoutOf(key), etag: found.etag, rows };
+    const file = { version: layoutOf(key), extras: extrasOf(key), etag: found.etag, rows };
     await store.put("files", key, file);
     files.set(key, file);
     said.changed = true;
@@ -440,8 +467,9 @@ async function trialLesson(league, trial, pin) {
 async function stampOf(league, years, through, rowsOf = newestRows) {
   const read = async keys => (await Promise.all(keys.map(rowsOf))).flatMap(file => file?.rows || []), wanted = new Set(years);
   const games = (await read(league === "nfl" ? ["nfl-games"] : years.map(year => `college-games-${year}`))).filter(game => wanted.has(game.season) && orderOf(game) <= through);
+  // ESPN's numbers came later and aren't results, so they don't count.
   const ids = new Set(games.map(game => game.game_id ?? game.id)), sums = (await read(years.map(year => `${league}-plays-${year}`))).filter(row => ids.has(row[0]));
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([games, sums]))));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([games.map(({ espn, ...game }) => game), sums]))));
   return Array.from(hash.subarray(0, 16), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 const orderOf = game => 100 * game.season + game.week;
@@ -671,7 +699,7 @@ const ready = (async () => {
   await engine.start(await (await fetch("../stockpig.wasm")).arrayBuffer());
   packed = await (await fetch("../pack/index.json")).json();
 })();
-const ANSWERS = { report, refresh, estimate, train, stop, saveSettings, backtest, trials, forgetTrials, estimateSearch, optimize, best };
+const ANSWERS = { report, refresh, liveScores, estimate, train, stop, saveSettings, backtest, trials, forgetTrials, estimateSearch, optimize, best };
 
 onmessage = async ({ data: { id, name, args, broken, why } }) => {
   if (broken) return hired.get(broken)?.(why);
@@ -686,4 +714,4 @@ onmessage = async ({ data: { id, name, args, broken, why } }) => {
 };
 
 // For the tests.
-export { anyUnread, rowsOf, settingsOf, update };
+export { anyUnread, liveScores, rowsOf, settingsOf, update };

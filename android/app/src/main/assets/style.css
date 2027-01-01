@@ -114,6 +114,7 @@ svg .axis { stroke: var(--rule); stroke-width: 1; }
 svg .grid { stroke: var(--hair); stroke-width: 1; }
 svg .mark { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
 svg .actual { stroke: var(--ink); stroke-width: 2.5; }
+svg .live { stroke: var(--ink); stroke-width: 3; stroke-dasharray: .1 5; stroke-linecap: round; }
 svg .best { fill: none; stroke: var(--rule); stroke-width: 1.5; }
 svg .trial, svg .found { fill: var(--ink); }
 svg .current { fill: var(--paper); stroke: var(--ink); stroke-width: 2; }

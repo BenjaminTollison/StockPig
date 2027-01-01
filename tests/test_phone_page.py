@@ -91,6 +91,37 @@ class PhonePageTests(unittest.TestCase):
         assert done.returncode == 0, done.stderr
         cls.results = json.loads(done.stdout)
 
+    def test_a_game_under_way_is_shown_beside_its_prediction(self):
+        page, lines, final, final_lines, ranking, survival, slept, failed, put_off = self.results["live"]
+        for text in ("Live : 3rd quarter, 6:59 left 21.0 24.0 35% 65% 14 21", "Final , from ESPN, after overtime 23.0 26.0 35% 65% 23 20", "N1 14, N0 21, 3rd quarter, 6:59 left",
+                     "are from before kickoff and don't follow the score", "Team N0, 21 so far", "Dotted lines: the live score", "waits for nflverse's results"):
+            self.assertIn(text, page)
+        # Both teams' points and the margin, dotted while live and solid once over.
+        self.assertEqual((lines, final_lines), ([[2, 0], [1, 0]], [[0, 2], [0, 1]]))
+        self.assertIn("Final score, from ESPN: N3 23, N2 20 (after overtime). It counts once nflverse has it.", final)
+        # Neither counts as a result anywhere.
+        for text in (page, final):
+            self.assertNotIn("How it did", text)
+            self.assertNotIn("finished", text.split("Abstract")[1].split("Season")[0])
+        for text in (ranking, survival):
+            self.assertNotIn("ESPN", text)
+        self.assertIn("Live", slept)
+        self.assertNotIn("3rd quarter", failed)
+        self.assertIn("Final , from ESPN", failed)
+        self.assertIn("Live scores aren't available right now.", failed)
+        self.assertIn("ESPN : postponed", put_off)
+        self.assertNotIn("Score Team", put_off)
+        # Only the league on screen is asked about.
+        self.assertEqual({name for _, name, *_ in self.results["live_questions"]}, {"nfl"})
+        self.assertRegex(self.results["live_bowls"], "Under way .* Gator Bowl.* Live : 3rd quarter.* Games to come")
+        self.assertNotIn("Gator Bowl", self.results["live_bowls"].split("Games to come")[1].split("Finished this week")[0])
+
+    def test_live_scores_only_where_they_belong(self):
+        self.assertIn("No later games are scheduled.", self.results["final_bowl"])
+        self.assertNotIn("The season is over.", self.results["final_bowl"])
+        self.assertNotIn("3rd quarter", self.results["swapped"])
+        self.assertEqual(self.results["left"], [[], []])
+
     def test_the_refresh_button_says_what_it_brought(self):
         said = [texts for texts, _ in self.results["pressed"]]
         ends = ("2 new results.", "No new results, but other game data was updated.", "Nothing new.", "That was less than a minute ago. Try again in a minute.",

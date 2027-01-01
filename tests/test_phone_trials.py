@@ -62,6 +62,7 @@ class PhoneTrialTests(unittest.TestCase):
 
     def test_only_corrected_results_set_trials_aside(self):
         self.assertEqual(self.results["future"], [2, 0, 2, False])
+        self.assertEqual(self.results["numbered"], [2, 0, 2, False])
         self.assertTrue(self.results["check_week"][3])
         self.assertTrue(self.results["old_season"])
         self.assertEqual(self.results["past"], [0, 2, 2, True])

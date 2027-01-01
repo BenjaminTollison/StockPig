@@ -3,7 +3,7 @@
 // the tested weeks and never has to repeat them. Run: node android/make_pack.mjs
 import fs from "node:fs";
 import * as engine from "./app/src/main/assets/model/engine.js";
-import { layoutOf, readColumns } from "./app/src/main/assets/model/files.js";
+import { extrasOf, layoutOf, readColumns } from "./app/src/main/assets/model/files.js";
 import * as nfl from "./app/src/main/assets/model/nfl.js";
 import * as college from "./app/src/main/assets/model/college.js";
 import { train } from "./app/src/main/assets/model/learn.js";
@@ -16,9 +16,9 @@ async function pack(key) {
   const [, kind, year] = /^(\w+-\w+)-?(\d+)?$/.exec(key), path = new URL(`data/${DATA[kind]}${year || ""}`, root).pathname;
   const model = key.startsWith("nfl") ? nfl : college, plays = kind.endsWith("plays"), bytes = fs.readFileSync(path + ".parquet");
   const file = { byteLength: bytes.length, slice: async (from, to = bytes.length) => bytes.buffer.slice(bytes.byteOffset + from, bytes.byteOffset + to) };
-  const columns = await readColumns(file, plays ? model.PLAY_COLUMNS : model.GAME_COLUMNS);
+  const columns = await readColumns(file, ...(plays ? [model.PLAY_COLUMNS] : [model.GAME_COLUMNS, model.GAME_EXTRAS]));
   const rows = plays ? model.addUp(columns) : model.readGames(columns);
-  fs.writeFileSync(new URL(key + ".json", out), JSON.stringify({ version: layoutOf(key), etag: JSON.parse(fs.readFileSync(path + ".json")).etag, rows }));
+  fs.writeFileSync(new URL(key + ".json", out), JSON.stringify({ version: layoutOf(key), extras: extrasOf(key), etag: JSON.parse(fs.readFileSync(path + ".json")).etag, rows }));
   // Read back, so the tested weeks come from exactly what the phone will read.
   return JSON.parse(fs.readFileSync(new URL(key + ".json", out))).rows;
 }

@@ -13,6 +13,7 @@ The name is a combination of **Stockfish**, the chess engine, and **pigskin**.
 
 - **Score Predictor**: each game's predicted score, win chances and score ranges, for the NFL
   and for SEC games, and after the regular season for every college bowl and playoff game
+- **Live scores** of games under way beside their predictions, in the Android app
 - **Team rankings** from the predicted scores against every other team
 - **Survival report**: the best pick for every week of the season, with your pool's rules
 - **Past weeks**: what would have been predicted from earlier games only, beside the real scores
@@ -33,9 +34,8 @@ sportsbook odds or a promise of any result.
 
 It needs Android 7 or newer, with Android System WebView or Chrome up to date. The phone does all the work itself: there is no account and no
 server of ours, and models and settings stay on the phone. While open it downloads new results
-from GitHub and polls from ESPN, who can see the phone's IP address as with any download. A Refresh
-button checks at once. It
-also works offline with what it has. [`android/README.md`](android/README.md) has more, and how to build it.
+from GitHub, and college polls and live scores from ESPN, who can see the phone's IP address as with
+any download. A Refresh button checks at once. It also works offline with what it has. [`android/README.md`](android/README.md) has more, and how to build it.
 
 ## Run the desktop app
 

@@ -9,6 +9,8 @@ const SOURCES = {
   college: ["SportsDataverse", "https://github.com/sportsdataverse/sportsdataverse-data"],
 };
 const CHECK_MS = 5 * 60_000, LONG_RUN = 15;
+// A live score older than this is no longer shown as live.
+const LIVE_MS = 15 * 60_000;
 const phone = window.Phone;
 const paper = document.getElementById("paper");
 const reports = { nfl: null, college: null };
@@ -165,6 +167,18 @@ function makePlan(d, choice) {
   return plan;
 }
 
+/** What ESPN says about a game our own source has no result for, or null. Only to look at. */
+function liveOf(game) {
+  const { live } = state[league], entry = !game.final && live?.games[game.game_id];
+  // Before kickoff there is only news if something is the matter.
+  if (entry && !started(game) && entry.text === "not started yet") return null;
+  return entry && String(entry.teams) === `${game.home},${game.away}` && (entry.stop || (!live.failed && Date.now() - entry.at < LIVE_MS)) ? entry : null;
+}
+const scored = game => !!liveOf(game)?.score;
+/** Live scores are only asked for the league on screen. */
+const watched = name => name === league && !inSettings && document.visibilityState !== "hidden";
+const clockText = at => day(at, { hour: "numeric", minute: "2-digit" });
+
 const started = g => g.final !== null || (g.kickoff !== null && Date.parse(g.kickoff) <= Date.now());
 
 // ---------------------------------------------------------------- the model's worker
@@ -228,6 +242,13 @@ async function refresh(name, pressed = false) {
   showChecked(name);
   return said;
 }
+/** Scores of games under way, only to look at. Nothing is asked when no game is due. */
+async function refreshLive(name, pressed = false) {
+  const now = state[name], before = JSON.stringify(now.live);
+  try { now.live = await ask("liveScores", pressed ? [name, true] : [name]); } catch (error) { console.warn("live", error); now.live = null; }
+  if (JSON.stringify(now.live) !== before && name === league && view === "scores" && !inSettings && reports[name]) draw();
+  return now.live;
+}
 /** The Refresh button. It never trains. */
 async function pressRefresh(name) {
   const now = state[name];
@@ -235,23 +256,28 @@ async function pressRefresh(name) {
   Object.assign(now, { asking: true, news: null });
   showChecked(name);
   try {
-    now.news = newsText(now, await refresh(name, true));
+    const said = await refresh(name, true), live = watched(name) ? await refreshLive(name, true) : null;
+    now.news = newsText(now, said, live);
   } finally { now.asking = false; }
   showChecked(name);
 }
 /** What pressing Refresh brought. */
-function newsText(now, said) {
+function newsText(now, said, live) {
   const time = at => day(at, { hour: "numeric", minute: "2-digit" }), tried = `Tried at ${time(Date.now())}: `;
-  if (said?.until > Date.now() && !said.asked) return `${tried}the server asked for a pause until ${time(said.until)}, so this is the last good copy.`;
-  if (now.trouble && (!said || said.asked)) return `${tried}${now.trouble}, so this is the last good copy.`;
-  if (!said.asked) return "That was less than a minute ago. Try again in a minute.";
-  return (said.results ? `${plural(said.results, "new result")}.` : said.changed ? "No new results, but other game data was updated." : "Nothing new.");
+  const on = Object.values(live?.games || {}).filter(entry => entry.live).length, scores = live?.failed ? " Live scores aren't available right now." : on ? ` ${plural(on, "game")} under way.` : "";
+  if (said?.until > Date.now() && !said.asked) return `${tried}the server asked for a pause until ${time(said.until)}, so this is the last good copy.${scores}`;
+  if (now.trouble && (!said || said.asked)) return `${tried}${now.trouble}, so this is the last good copy.${scores}`;
+  if (!said.asked) return `That was less than a minute ago. Try again in a minute.${scores}`;
+  return (said.results ? `${plural(said.results, "new result")}.` : said.changed ? "No new results, but other game data was updated." : "Nothing new.") + scores;
 }
 async function refreshAll() {
   clearTimeout(refreshAll.timer);
   refreshAll.timer = setTimeout(refreshAll, CHECK_MS + 2000);
   if (document.visibilityState === "hidden") return;
-  for (const name of [league, ...Object.keys(LEAGUES).filter(other => other !== league)]) await refresh(name);
+  for (const name of [league, ...Object.keys(LEAGUES).filter(other => other !== league)]) {
+    await refresh(name);
+    if (watched(name)) await refreshLive(name);
+  }
 }
 
 /** Where a page says when it was last checked, with the button. */
@@ -337,7 +363,7 @@ const marginBands = chances => banded(chances, v => Math.sign(v) * Math.ceil(Mat
  * One distribution: a bar for each band, the predicted value as a line and the middle 80% shaded.
  * `at` turns a value into a place, counted in bands.
  */
-function distribution({ bands, at, range, predicted, actual, fill, axis, tick, ticks, name, says, sides }) {
+function distribution({ bands, at, range, predicted, actual, live, fill, axis, tick, ticks, name, says, sides }) {
   const first = bands[0].k, last = bands.at(-1).k, top = Math.max(...bands.map(b => b.chance));
   const W = 360, H = 200, left = 34, right = W - 6, high = 34, base = 156, step = (right - left) / (last - first + 1);
   const x = place => left + (place - first) * step, y = chance => base - (base - high) * chance / top;
@@ -359,7 +385,7 @@ function distribution({ bands, at, range, predicted, actual, fill, axis, tick, t
     if (place >= left && place <= right) svg.append(h("line.axis", { x1: place, x2: place, y1: base, y2: base + 4 }), h("text", { x: place, y: base + 17, "text-anchor": "middle" }, tick(value)));
   }
   const mark = x(at(predicted.value)), end = mark > W - 90 ? "end" : mark < left + 60 ? "start" : "middle";
-  if (actual !== undefined) svg.append(h("line.actual", { x1: x(at(actual)), x2: x(at(actual)), y1: high - 6, y2: base }));
+  if (actual !== undefined) svg.append(h(live ? "line.live" : "line.actual", { x1: x(at(actual)), x2: x(at(actual)), y1: high - 6, y2: base }));
   svg.append(h("line.mark", { x1: mark, x2: mark, y1: high - 6, y2: base }), h("text", { x: mark, y: high - 11, "text-anchor": end }, predicted.text),
     h("text", { x: (left + right) / 2, y: H - 8, "text-anchor": "middle" }, axis));
   if (sides) svg.append(h("text", { x: left, y: 10 }, sides[0]), h("text", { x: right, y: 10, "text-anchor": "end" }, sides[1]));
@@ -392,9 +418,9 @@ function mirrored(teams, says, name) {
     }
     svg.append(h("line.axis", { x1: left, x2: right, y1: base, y2: base }));
     const mark = at(team.expected), end = mark > W - 90 ? "end" : mark < left + 60 ? "start" : "middle";
-    if (team.scored !== undefined) svg.append(h("line.actual", { x1: at(team.scored), x2: at(team.scored), y1: base, y2: y(tall + 6) }));
+    if (team.scored !== undefined) svg.append(h(team.live ? "line.live" : "line.actual", { x1: at(team.scored), x2: at(team.scored), y1: base, y2: y(tall + 6) }));
     svg.append(h("line.mark", { x1: mark, x2: mark, y1: base, y2: y(tall + 6) }), h("text", { x: mark, y: y(tall + 11) + (i ? 9 : 0), "text-anchor": end }, `predicted ${fixed(team.expected, 1)}`),
-      h("text.side", { x: left, y: y(tall + 28) + (i ? 9 : 0) }, team.scored === undefined ? team.name : `${team.name}, scored ${team.scored}`));
+      h("text.side", { x: left, y: y(tall + 28) + (i ? 9 : 0) }, team.scored === undefined ? team.name : `${team.name}, ${team.live ? `${team.scored} so far` : `scored ${team.scored}`}`));
   });
   for (const value of tens(3 * first, 3 * last + 2, 10)) svg.append(h("line.axis", { x1: at(value), x2: at(value), y1: 154, y2: 158 }), h("line.axis", { x1: at(value), x2: at(value), y1: 172, y2: 176 }),
     h("text", { x: at(value), y: 169, "text-anchor": "middle" }, String(value)));
@@ -410,25 +436,26 @@ const byText = (d, game, margin, digits = 0) => +margin.toFixed(digits) === 0 ? 
 
 /** One game's distributions: both teams' points and the winning margin. */
 function graphs(d, game) {
+  const entry = liveOf(game), score = game.final || entry?.score, live = !!entry?.live, source = entry ? " from ESPN" : "";
   const result = outcome(d, game), [home, away] = game.expected, sides = [["away", game.away, 2], ["home", game.home, 1]];
   // An actual score no past error led to still gets its place on the axis.
-  const ends = value => (game.final ? [[value, 0]] : []), scored = game.final && [game.final[1], game.final[0]];
+  const ends = value => (score ? [[value, 0]] : []), scored = score && [score[1], score[0]];
   const points = sides.map(([, , place], i) => pointBands([...result.scores.filter(row => row[place]).map(row => [row[0], row[place]]), ...ends(scored?.[i])]));
   const span = ([low, high]) => low === high ? `${low}` : `${low} to ${high}`, middle = key => `${result[key].p10} to ${result[key].p90}`;
   const teams = figure(mirrored(sides.map(([key, id], i) => ({
-    id, name: fullName(d, id), bands: points[i], range: [result[key].p10, result[key].p90], expected: result[key].expected, scored: scored?.[i], fill: key + "-fill",
+    id, name: fullName(d, id), bands: points[i], range: [result[key].p10, result[key].p90], expected: result[key].expected, scored: scored?.[i], live, fill: key + "-fill",
   })), ({ id }, ends) => `${nameOf(d, id)} scores ${span(ends)}`, `Chance of each score, ${fullName(d, game.away)} above the axis and ${fullName(d, game.home)} below it`),
-  `The chance of each final score, in bands of three points: ${fullName(d, game.away)} above the axis, ${fullName(d, game.home)} below it, on the same scales. Shaded: the middle 80%, ${middle("away")} for ${nameOf(d, game.away)} and ${middle("home")} for ${nameOf(d, game.home)}.${game.final ? " Solid lines: the actual scores." : ""}`);
+  `The chance of each final score, in bands of three points: ${fullName(d, game.away)} above the axis, ${fullName(d, game.home)} below it, on the same scales. Shaded: the middle 80%, ${middle("away")} for ${nameOf(d, game.away)} and ${middle("home")} for ${nameOf(d, game.home)}.${live ? ` Dotted lines: the live score at ${clockText(entry.at)}.` : score ? ` Solid lines: the actual scores${source}.` : ""}`);
 
   const { margin } = result, marginAt = v => .5 + (Math.abs(v) <= .5 ? v : Math.sign(v) * (.5 + (Math.abs(v) - .5) / 3));
-  const won = game.final && game.final[0] - game.final[1], lean = marginBands([...margin.chances, ...ends(won)]), tie = lean.find(b => b.k === 0)?.chance || 0;
+  const won = score && score[0] - score[1], lean = marginBands([...margin.chances, ...ends(won)]), tie = lean.find(b => b.k === 0)?.chance || 0;
   const said = ends => ends[0] === 0 && ends[1] === 0 ? "A tie" : `${nameOf(d, ends[0] > 0 ? game.home : game.away)} wins by ${span(ends.map(Math.abs).sort((a, b) => a - b))}`;
   const winning = figure(distribution({
-    bands: lean, actual: game.final ? won : undefined, at: marginAt, range: [margin.p10, margin.p90], fill: k => k > 0 ? "home-fill" : k < 0 ? "away-fill" : "tie-fill",
+    bands: lean, actual: score ? won : undefined, live, at: marginAt, range: [margin.p10, margin.p90], fill: k => k > 0 ? "home-fill" : k < 0 ? "away-fill" : "tie-fill",
     predicted: { value: home - away, text: `predicted ${byText(d, game, home - away, 1)}` }, axis: "winning margin, in points",
     ticks: tens(lean[0].ends[0], lean.at(-1).ends[1], 10), tick: v => String(Math.abs(v)), says: said, sides: [`\u2190 ${nameOf(d, game.away)} wins`, `${nameOf(d, game.home)} wins \u2192`],
     name: `Chance of each winning margin, ${matchup(d, game)}`,
-  }), `The winning margin, in bands of three points on each side of a tie. The bars on ${nameOf(d, game.home)}'s side add up to its ${percent(result.home.win_probability)} win chance${tie ? `, with half of the ${percent(tie, 1)} for a tie` : ""}. Shaded: the middle 80%, ${byText(d, game, margin.p10)} to ${byText(d, game, margin.p90)}.${game.final ? ` Solid line: the actual margin, ${byText(d, game, won)}.` : ""}`);
+  }), `The winning margin, in bands of three points on each side of a tie. The bars on ${nameOf(d, game.home)}'s side add up to its ${percent(result.home.win_probability)} win chance${tie ? `, with half of the ${percent(tie, 1)} for a tie` : ""}. Shaded: the middle 80%, ${byText(d, game, margin.p10)} to ${byText(d, game, margin.p90)}.${live ? ` Dotted line: the live margin at ${clockText(entry.at)}, ${byText(d, game, won)}.` : score ? ` Solid line: the actual margin${source}, ${byText(d, game, won)}.` : ""}`);
 
   const values = (heads, rows) => h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, heads.map((x, i) => h(i ? "th.num" : "th", null, x)))),
     h("tbody", null, rows.map(row => h("tr", null, row.map((x, i) => h(i ? "td.num" : "td", null, x)))))));
@@ -817,7 +844,7 @@ function kickoffText(game) {
 const matchup = (d, g) => `${nameOf(d, g.away)} ${g.neutral ? "vs" : "@"} ${nameOf(d, g.home)}`;
 
 function detail(d, game) {
-  const result = outcome(d, game), { margin, total } = result, [home, away] = game.expected, side = (key, id) => {
+  const result = outcome(d, game), { margin, total } = result, [home, away] = game.expected, live = liveOf(game), side = (key, id) => {
     const t = result[key];
     return [h("span", null, h("span.key." + key), nameOf(d, id)), fixed(t.expected, 1), `${t.p10} to ${t.p90}`, percent(t.win_probability)];
   };
@@ -827,7 +854,7 @@ function detail(d, game) {
     ["Margin", byText(d, game, home - away, 1), `${byText(d, game, margin.p10)} to ${byText(d, game, margin.p90)}`, ""], ["Total", fixed(home + away, 1), `${total.p10} to ${total.p90}`, ""]];
   return h("div", null,
     h("p", null, h("b", null, `${fullName(d, game.away)} ${game.neutral ? "vs" : "at"} ${fullName(d, game.home)}. `), game.bowl && `${game.bowl}. `,
-      game.final ? `Final score: ${nameOf(d, game.away)} ${game.final[1]}, ${nameOf(d, game.home)} ${game.final[0]}.` : `${kickoffText(game)}.`,
+      game.final ? `Final score: ${nameOf(d, game.away)} ${game.final[1]}, ${nameOf(d, game.home)} ${game.final[0]}.` : `${kickoffText(game)}.`, live && ` ${liveText(d, game, live)}`,
       game.line && game.line[0] !== null && ` ${lineText(d, game)}`),
     h("div.scroll", null, h("table", null,
       h("thead", null, h("tr", null, ["", "Predicted", "Middle 80%", "Wins"].map((x, i) => h(i ? "th.num" : "th", null, x)))),
@@ -841,6 +868,19 @@ function detail(d, game) {
         h("thead", null, h("tr", null, h("th", null, "Before this week"), h("th.num", null, nameOf(d, game.away)), h("th.num", null, nameOf(d, game.home)))),
         h("tbody", null, d.input_names.map((name, i) => h("tr", null, h("td", null, name),
           h("td.num", null, fixed(d.inputs[game.away][i], digits(i))), h("td.num", null, fixed(d.inputs[game.home][i], digits(i))))))))));
+}
+
+/** A game under way, or over before our own source has its result. */
+function liveText(d, game, { score, over, live, text, at }) {
+  const says = score && `${nameOf(d, game.away)} ${score[1]}, ${nameOf(d, game.home)} ${score[0]}`;
+  if (over) return `Final score, from ESPN: ${says}${text === "final" ? "" : ` (${text.replace("final, ", "")})`}. It counts once ${SOURCES[league][0]} has it.`;
+  return live ? `Live at ${clockText(at)}: ${says}, ${text}. The prediction and the chances are from before kickoff and don't follow the score.` : `ESPN at ${clockText(at)}: ${text}.`;
+}
+/** Where the live scores come from and when, under a list that has some. */
+function liveNote(games) {
+  const shown = games.map(liveOf).filter(Boolean), { live } = state[league], off = live?.failed && games.some(game => !game.final && started(game) && !liveOf(game)) && "Live scores aren't available right now. ";
+  if (!shown.length) return off && h("p.small", null, off.trim());
+  return h("p.small", null, off, `Scores marked live or from ESPN are from ${clockText(Math.max(...shown.map(entry => entry.at)))}, and are checked every five minutes while the app is open. They are only shown: the predictions are from before kickoff, and everything else waits for ${SOURCES[league][0]}'s results.`);
 }
 
 function lineText(d, game) {
@@ -861,14 +901,16 @@ function wasRight(d, game) {
 }
 const two = (a, b) => [h("div", null, a), h("div", null, b)];
 const GAMES_CAPTION = "Predicted points and win chances. Tap a game for its graphs. Times are your phone's.";
-const gamesHeads = over => ["Game", "Points", "Wins", ...(over ? ["Final"] : [])];
+const gamesHeads = (over, games = []) => ["Game", "Points", "Wins", ...(over ? [games.some(scored) ? "Score" : "Final"] : [])];
+const anyScore = games => games.some(game => game.final || scored(game));
 
 /** One game's row. A game from before this model's week has no prediction, so no graphs either. */
 function gameRow(d, game, open, over, when = kickoffText(game)) {
   const teams = two(fullName(d, game.away), `${game.neutral ? "vs" : "at"} ${fullName(d, game.home)}`), chances = game.expected && chancesOf(d, game);
-  const about = h("div.small", null, [game.bowl, game.conferences?.join(" vs "), when].filter(Boolean).join(". "), !game.final && started(game) && ", under way or awaiting its score",
+  const live = liveOf(game), score = game.final || live?.score;
+  const about = h("div.small", null, [game.bowl, game.conferences?.join(" vs "), when].filter(Boolean).join(". "), live ? [". ", h("b", null, live.live ? "Live" : live.over ? "Final" : "ESPN"), live.over ? `, from ESPN${live.text === "final" ? "" : `, ${live.text.replace("final, ", "")}`}` : `: ${live.text}`] : !game.final && started(game) && ", under way or awaiting its score",
     game.final && chances && (wasRight(d, game) ? ". Likelier team won" : ". Likelier team didn't win"));
-  const numbers = (away, home) => h("td.num", null, two(away, home)), final = over && (game.final ? numbers(String(game.final[1]), String(game.final[0])) : h("td"));
+  const numbers = (away, home) => h("td.num", null, two(away, home)), final = over && (score ? numbers(String(score[1]), String(score[0])) : h("td"));
   if (!chances) {
     if (game.expected) about.append(" The win chances couldn't be worked out.");
     const points = game.expected ? [1, 0].map(i => fixed(game.expected[i], 1)) : ["\u2013", "\u2013"];
@@ -879,15 +921,15 @@ function gameRow(d, game, open, over, when = kickoffText(game)) {
     numbers(fixed(game.expected[1], 1), fixed(game.expected[0], 1)), numbers(percent(chances[1]), percent(chances[0])), final);
 }
 function gamesTable(d, games, open) {
-  const over = games.some(game => game.final);
+  const over = anyScore(games);
   // Long ago, the date says more than the weekday.
   const when = game => (game.season && game.kickoff ? day(Date.parse(game.kickoff), { month: "short", day: "numeric" }) : undefined);
-  return table(GAMES_CAPTION, gamesHeads(over), games.map(game => gameRow(d, game, open, over, when(game))));
+  return table(GAMES_CAPTION, gamesHeads(over, games), games.map(game => gameRow(d, game, open, over, when(game))));
 }
 
 /** The bowls and playoffs now: games to come by date, then this week's finished ones, latest first. */
 function bowlSections(d, games, open) {
-  const ahead = games.filter(game => !game.final && !(game.season && started(game))), rows = [], { undecided } = d.postseason;
+  const on = games.filter(scored), ahead = games.filter(game => !game.final && !scored(game) && !(game.season && started(game))), rows = [], { undecided } = d.postseason;
   const group = text => h("tr.group", null, h("th", { colspan: 3, scope: "colgroup" }, text));
   let last = null;
   for (const game of ahead) {
@@ -899,16 +941,18 @@ function bowlSections(d, games, open) {
     `${round}${games > 1 ? `, ${games} games` : ""}`, kickoff && h("div.small", null, day(kickoff, { month: "long", day: "numeric" }))))));
   const part = (name, list) => list.length > 0 && section(name, gamesTable(d, list, open));
   return [
-    section("Games to come", rows.length ? table(GAMES_CAPTION, gamesHeads(false), rows) : h("p", null, shows[league] === "all" ? "The season is over." : "None of these are left to play.")),
+    part(on.some(game => liveOf(game).live) ? "Under way" : "Just finished", on), liveNote(games),
+    section("Games to come", rows.length ? table(GAMES_CAPTION, gamesHeads(false), rows) : h("p", null, shows[league] !== "all" ? "None of these are left to play."
+      : games.some(game => !game.final && started(game)) ? "No later games are scheduled." : "The season is over.")),
     // Older games whose score never came aren't called finished.
-    part("Awaiting results", games.filter(game => !game.final && game.season && started(game))),
+    part("Awaiting results", games.filter(game => !game.final && !scored(game) && game.season && started(game))),
     part("Finished this week", games.filter(game => game.final).reverse()),
   ];
 }
 
 /** The NFL's playoff games by round. Games whose teams aren't known yet are counted, without a date: the schedule has none. */
 function roundSections(d, view, open) {
-  const over = view.games.some(game => game.final), span = !view.games.length ? 1 : over ? 4 : 3, rows = [];
+  const over = anyScore(view.games), span = !view.games.length ? 1 : over ? 4 : 3, rows = [];
   // The rounds span a month, so a weekday alone doesn't say when.
   const when = game => (game.kickoff ? day(Date.parse(game.kickoff), { month: "short", day: "numeric", ...(view.season === d.season && { weekday: "short", hour: "numeric", minute: "2-digit" }) }) : "");
   for (const [week, name, missing] of view.rounds) {
@@ -917,7 +961,7 @@ function roundSections(d, view, open) {
     if (missing) rows.push(h("tr", null, h("td", { colspan: span }, `${plural(missing, "game")}, teams to be decided`)));
   }
   const waiting = view.rounds.some(([, , missing]) => missing);
-  return section("Playoff games", table(view.games.length ? GAMES_CAPTION : "The games to come.", view.games.length ? gamesHeads(over) : ["Game"], rows),
+  return section("Playoff games", table(view.games.length ? GAMES_CAPTION : "The games to come.", view.games.length ? gamesHeads(over, view.games) : ["Game"], rows), liveNote(view.games),
     waiting && h("p.small", null, "Games appear here by themselves, with predictions and graphs, once the league's schedule has their teams."));
 }
 
@@ -1188,7 +1232,7 @@ function scoresPage(d) {
   if (!d.record) return [title(`${name(d.postseason)}, ${inSeason(d.postseason ? "Bowls and Playoffs" : d.week_names[d.schedule_week ?? d.week], d.season)}`), modelLine(d), scheduleSection(d)];
   const view = viewOf(d), some = view.bowls && league === "college" ? shows.college : "all", games = view.games.filter(game => some === "all" || game[some]);
   const can = games.filter(game => predicted(d, game)), listed = view.week === 0 ? [...can.filter(g => !g.final), ...can.filter(g => g.final)] : can;
-  const open = listed.find(g => g.game_id === picked[league]) || listed.find(g => !started(g)) || listed[0];
+  const open = listed.find(g => g.game_id === picked[league]) || listed.find(g => liveOf(g)?.live) || listed.find(g => !started(g)) || listed[0];
   const missing = games.some(game => !game.expected);
   return [
     title(`${name(view.bowls)}, ${inSeason(view.label, view.season)}`), part("The abstract", () => abstract(d, view)), weekSelector(d, view), part("The model's details", () => modelLine(d)),
@@ -1197,7 +1241,7 @@ function scoresPage(d) {
     view.tested && h("p.small", null, `Each past week was predicted by a forest that had seen only earlier games, with the settings the model was trained with: ${d.used_text}.`,
       Object.keys(d.used).some(key => d.used[key] !== d.settings[key]) && " The settings saved since then aren't in use until you train."),
     missing && h("p.small", null, can.length ? "A dash means there is no stored prediction for the game." : "The app has no stored predictions for this week. Training works out the past weeks it can: each needs enough games before it."),
-    part("The games", () => view.week === 0 ? bowlSections(d, games, open) : view.playoffs ? roundSections(d, view, open) : section(view.isNow ? "This week's games" : "Games", games.length ? [view.isNow && noGames(d, view.week), gamesTable(d, games, open)] : h("p", null, view.isNow ? "No more games are listed this season." : "No games are listed."))),
+    part("The games", () => view.week === 0 ? bowlSections(d, games, open) : view.playoffs ? roundSections(d, view, open) : section(view.isNow ? "This week's games" : "Games", games.length ? [view.isNow && noGames(d, view.week), gamesTable(d, games, open), liveNote(games)] : h("p", null, view.isNow ? "No more games are listed this season." : "No games are listed."))),
     part("How the predictions did", () => weekSummary(d, view)), view.playoffs && part("The past playoffs", () => playoffRecord(d)),
     open && h("div", { id: "graphs" }, section("Point distributions",
       h("div.choices", null, select("Game", listed.indexOf(open), listed.map((g, i) => [i, `${fullName(d, g.away)} ${g.neutral ? "vs" : "at"} ${fullName(d, g.home)}`]), i => { picked[league] = listed[i].game_id; draw(); })),
@@ -1316,7 +1360,7 @@ function licences() {
   return h("details", { open: licences.open, ontoggle: e => { licences.open = e.target.open; if (licences.open && !licences.text) show(); } },
     h("summary", null, "Licences"),
     h("p.small", null, "Football data from ", source(SOURCES.nfl), " and ", source(SOURCES.college), ", both ", h("a", { href: "https://creativecommons.org/licenses/by/4.0/" }, "CC BY 4.0"),
-      ", cut down and added up by StockPig. The maths and typeface are KaTeX's."),
+      ", cut down and added up by StockPig. College polls and live scores from ESPN. The maths and typeface are KaTeX's."),
     licences.text && h("pre.licences", null, licences.text));
 }
 function settingsPage() {
@@ -1341,7 +1385,7 @@ function openSettings(name = null) {
   Promise.all(Object.keys(LEAGUES).map(loadTrials)).then(() => inSettings && draw());
   if (name) document.getElementById("settings-" + name)?.scrollIntoView({ block: "start", behavior: "instant" });
 }
-function closeSettings() { inSettings = false; draw(); jump(leftAt); }
+function closeSettings() { inSettings = false; draw(); jump(leftAt); if (brain && reports[league]) refreshLive(league); }
 
 const VIEWS = { scores: ["Score Predictor", scoresPage], rankings: ["Team rankings", rankingsPage], report: ["Survival report", report] };
 function show(name) { view = name; openTeam = null; draw(); window.scrollTo({ top: 0, behavior: "instant" }); }
@@ -1392,6 +1436,7 @@ async function start() {
       inSettings = false;
       if (league === name) return window.scrollTo({ top: 0 });
       league = name; openTeam = null; localStorage.setItem("league", name); draw(); window.scrollTo({ top: 0, behavior: "instant" });
+      if (brain && reports[name]) refreshLive(name);
     });
   }
   document.getElementById("gear").addEventListener("click", () => inSettings ? closeSettings() : openSettings());

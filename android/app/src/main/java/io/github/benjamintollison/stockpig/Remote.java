@@ -37,10 +37,12 @@ final class Remote {
     private static final String GITHUB = "https://github.com/";
     private static final String NFLVERSE = GITHUB + "nflverse/nflverse-data/releases/download/";
     private static final String SPORTSDATAVERSE = GITHUB + "sportsdataverse/sportsdataverse-data/releases/download/";
+    private static final String ESPN_SCORES = "https://site.api.espn.com/apis/site/v2/sports/football/";
     private static final String ESPN = "https://site.api.espn.com/apis/site/v2/sports/football/college-football/rankings";
     private static final String ESPN_PRESEASON =
             "https://sports.core.api.espn.com/v2/sports/football/leagues/college-football/seasons/%s/types/1/weeks/1/rankings/1";
     private static final Pattern YEARLY = Pattern.compile("(nfl-plays|college-plays|college-games)-(20\\d\\d)");
+    private static final Pattern LIVE = Pattern.compile("live-(nfl|college)-(20\\d{6})");
     private static final Pattern POLLS = Pattern.compile("polls-(20\\d\\d)-(\\d{1,2})");
 
     private final SharedPreferences notes;
@@ -87,7 +89,7 @@ final class Remote {
         switch (path.get(2)) {
             case "check": return check(file, address, onScreen, pressed);
             case "bytes": return bytes(file, address, asked);
-            case "json": return poll(file, address, onScreen);
+            case "json": return json(file, address, onScreen, pressed);
             default: return Answer.refused(404);
         }
     }
@@ -101,6 +103,10 @@ final class Remote {
                 case "college-plays": return SPORTSDATAVERSE + "espn_cfb_pbp/play_by_play_" + m.group(2) + ".parquet";
                 default: return SPORTSDATAVERSE + "cfb_schedules/cfb_schedules_" + m.group(2) + ".parquet";
             }
+        }
+        m = LIVE.matcher(file);
+        if (m.matches()) {
+            return ESPN_SCORES + (m.group(1).equals("nfl") ? "nfl/scoreboard?" : "college-football/scoreboard?groups=80&limit=300&") + "dates=" + m.group(2);
         }
         m = POLLS.matcher(file);
         if (!m.matches()) return null;
@@ -165,11 +171,15 @@ final class Remote {
         }
     }
 
-    private Answer poll(String file, String address, boolean onScreen) {
-        if (!POLLS.matcher(file).matches()) return Answer.refused(404);
-        // The button looks for results. The polls keep their hour.
-        if (!onScreen || !due(file, address, false)) return Answer.refused(503);
-        begin(file, POLL_MS);
+    /** ESPN's polls, or its scores of games under way. 503 means that it wasn't asked. */
+    private Answer json(String file, String address, boolean onScreen, boolean pressed) {
+        boolean live = LIVE.matcher(file).matches();
+        if (!live && !POLLS.matcher(file).matches()) return Answer.refused(404);
+        // One note per league, whatever the day.
+        if (live) file = file.substring(0, file.lastIndexOf('-'));
+        // The button looks for results and live scores. The polls keep their hour.
+        if (!onScreen || !due(file, address, live && pressed)) return Answer.refused(503);
+        begin(file, live ? CHECK_MS : POLL_MS);
         HttpURLConnection connection = null;
         try {
             connection = open(new URL(address), 0, 0, null);
@@ -231,7 +241,7 @@ final class Remote {
         if (code != 403 && code != 429 && code < 500) return new IOException("the server answered " + code);
         String server = server(address);
         Backoff next = Backoff.after(notes.getInt("refusals-" + server, 0), notes.getLong("hold-" + server, 0),
-                System.currentTimeMillis(), server.equals("espn") ? POLL_MS : CHECK_MS, retryAfter(connection.getHeaderField("Retry-After")));
+                System.currentTimeMillis(), server.equals("espn") && !address.contains("/scoreboard?") ? POLL_MS : CHECK_MS, retryAfter(connection.getHeaderField("Retry-After")));
         notes.edit().putInt("refusals-" + server, next.refusals).putLong("hold-" + server, next.until).apply();
         return new IOException("the server is busy (" + code + ")");
     }
@@ -261,8 +271,11 @@ final class Remote {
         connection.setConnectTimeout(15_000);
         connection.setReadTimeout(20_000);
         connection.setRequestProperty("User-Agent", "football-reports-app");
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        if (to > 0) connection.setRequestProperty("Range", "bytes=" + from + "-" + (to - 1));
+        // Parts are counted in the file's own bytes. A whole answer may come compressed; Android unpacks it.
+        if (to > 0) {
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("Range", "bytes=" + from + "-" + (to - 1));
+        }
         if (etag != null) connection.setRequestProperty("If-Match", etag);
         return connection;
     }

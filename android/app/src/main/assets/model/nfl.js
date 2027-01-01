@@ -14,6 +14,8 @@ export const GAME_COLUMNS = [
   "game_id", "season", "week", "game_type", "gameday", "gametime", "home_team", "away_team", "location",
   "home_score", "away_score", "spread_line", "total_line",
 ];
+/** ESPN's number for each game, for the live scores. The model doesn't need it. */
+export const GAME_EXTRAS = ["espn"];
 export const TEAMS = {
   ARI: "Arizona Cardinals", ATL: "Atlanta Falcons", BAL: "Baltimore Ravens", BUF: "Buffalo Bills", CAR: "Carolina Panthers",
   CHI: "Chicago Bears", CIN: "Cincinnati Bengals", CLE: "Cleveland Browns", DAL: "Dallas Cowboys", DEN: "Denver Broncos",
@@ -81,7 +83,7 @@ export function addUp(c) {
 export function readGames(c, first = 2004) {
   const out = [];
   for (let i = 0; i < c.season.length; i++) {
-    if (c.season[i] >= first) out.push(Object.fromEntries(GAME_COLUMNS.map(name => [name, c[name][i]])));
+    if (c.season[i] >= first) out.push(Object.fromEntries([...GAME_COLUMNS, ...GAME_EXTRAS].filter(name => c[name]).map(name => [name, c[name][i]])));
   }
   return out;
 }
@@ -324,6 +326,13 @@ export function kickoff(day, clock) {
   return new Date(2 * wanted - shown).toISOString().slice(0, 16) + "Z";
 }
 
+/** ESPN's short names where they differ from nflverse's. */
+const ESPN = { WAS: "WSH", LA: "LAR" };
+/** A season's games as live.js follows them. Only those nflverse gives ESPN's number for, with a known kickoff. */
+export const followed = games => games.filter(game => game.espn && game.gameday && /^\d\d:\d\d/.test(game.gametime || "")).map(game => ({
+  id: game.game_id, kickoff: Date.parse(kickoff(game.gameday, game.gametime)), final: game.home_score !== null && game.away_score !== null,
+  teams: [now(game.home_team), now(game.away_team)], espn: String(game.espn), by: "abbreviation", sides: [now(game.home_team), now(game.away_team)].map(team => ESPN[team] || team),
+}));
 /** The games with a final score, among those the app shows. */
 export const counted = games => games.filter(game => game.home_score !== null && game.away_score !== null).length;
 
