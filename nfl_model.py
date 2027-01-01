@@ -131,6 +131,12 @@ def week_name(season: int, week: int) -> str:
     return ROUNDS[playoff_round] if playoff_round >= 0 else f"Week {int(week)}"
 
 
+def week_title(season: int, week: int) -> str:
+    """A week with its season. The playoffs are in the next January, so the year there is named as the season's."""
+    name = week_name(season, week)
+    return f"{name}, {season}" if name.startswith("Week") else f"{name}, {season} season"
+
+
 # =============================================================================
 # Team inputs
 # =============================================================================

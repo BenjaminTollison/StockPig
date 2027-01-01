@@ -24,6 +24,7 @@ class Release(unittest.TestCase):
         for line in ("stockpigStorePassword=...", 'keyPassword = providers.gradleProperty("stockpigKeyPassword").get()', "a key and its password, and keep"):
             self.assertFalse(holds_password(line))
 
+    @unittest.skipUnless((ROOT / ".git").exists(), "a source download has no git history to list the tracked files from")
     def test_no_key_or_password_is_tracked(self):
         tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
         self.assertEqual([name for name in tracked if re.search(r"\.(jks|keystore|p12|pfx)$", name)], [])

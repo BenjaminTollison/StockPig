@@ -195,7 +195,7 @@ class PhonePageTests(unittest.TestCase):
         self.assertNotIn("4 games, teams to be decided", final)
         # Last season's: played, so nothing is left to be decided.
         self.assertIn("NFL Score Predictor, Playoffs, 2025", last)
-        self.assertIn("We test the model on 1 NFL playoff game from 2025", last)
+        self.assertIn("We test the model on 1 NFL playoff game from the 2025 season", last)
         self.assertRegex(last, r"Final Super Bowl Team N1 vs Team N0 .*50")
         self.assertNotIn("to be decided", last)
         # It opens on the playoffs, with the games known so far beside those that aren't.
@@ -317,6 +317,19 @@ class PhonePageTests(unittest.TestCase):
         self.assertEqual(names, ["estimateSearch", "estimateSearch", "optimize"])
         wanted = self.results["search_questions"][-1][2]
         self.assertEqual((wanted["budget"], wanted["earlier"], wanted["from"][0]), (20, False, wanted["to"][0]))
+
+    def test_january_bowls_have_their_own_year_and_name_the_season(self):
+        december, across, january, now = self.results["new_year"]
+        self.assertIn("Predictor, Bowls, Dec 20, 2025 StockPig", december)
+        self.assertIn("from Dec 20, 2025, predicted", december)
+        self.assertIn("Predictor, Bowls, Dec 30 to Jan 2, 2026 (2025 season) StockPig", across)
+        self.assertIn("from Dec 30 to Jan 2, 2026, in the 2025 season, each predicted", across)
+        self.assertIn("Predictor, Bowls, Jan 19, 2026 (2025 season) StockPig", january)
+        self.assertIn("from Jan 19, 2026, in the 2025 season, predicted", january)
+        # In the selector too, where the season stands beside it.
+        self.assertRegex(january, r"Season 2026 2025 Week .*Bowls, Dec 20 Bowls, Dec 30 to Jan 2, 2026 Bowls, Jan 19, 2026")
+        self.assertIn("Predictor, Bowls, Jan 2, 2027 (2026 season) StockPig", now)
+        self.assertIn("from Jan 2, 2027, predicted", now)
 
     def test_the_licences_can_be_read_in_the_settings(self):
         before, opened, closed, again = self.results["licences"]

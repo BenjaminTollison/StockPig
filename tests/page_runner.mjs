@@ -309,6 +309,19 @@ results.bowls.push(season_end.text());
 results.shown = [];
 for (const kind of ["SEC", "Playoff"]) { await season_end.press(kind); results.shown.push(season_end.text()); }
 
+// A season's last bowls are in the next calendar year. Noon, so the date is the same in every American time zone.
+const january = structuredClone(bowls);
+january.college.past = [["a", 2025, 16, "2025-12-20T18:00Z"], ["b", 2025, 18, "2025-12-30T18:00Z"], ["c", 2025, 18, "2026-01-02T18:00Z"], ["d", 2025, 20, "2026-01-19T18:00Z"], ["e", 2026, 15, "2027-01-02T18:00Z"]]
+  .map(([game_id, season, week, kickoff]) => ({ ...first_bowl, game_id, season, week, kickoff, expected: [24, 20], final: [21, 14], seen: 25 }));
+const new_year = await open({ ...usual, report: league => january[league] }, now);
+await new_year.tab("college");
+results.new_year = [];
+for (const [season, week] of [[2025, 16], [2025, 18], [2025, 20], [2026, 15]]) {
+  await new_year.choose("Season", season);
+  await new_year.choose("Week", week);
+  results.new_year.push(new_year.text().split("Uses the model")[0]);
+}
+
 // Looking back: the week before, the last Super Bowl, and back to now.
 const lookback = await open(usual, now), at_first = lookback.text(), marks = () => lookback.all(e => e.tag === "svg" && /^Chance of each/.test(e.attributes["aria-label"]))
   .map(svg => svg.children.filter(e => e instanceof Element && e.attributes.class === "actual").length);

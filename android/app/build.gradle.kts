@@ -26,7 +26,7 @@ android {
         applicationId = "io.github.benjamintollison.stockpig"
         minSdk = 24
         targetSdk = 36
-        versionCode = 13
+        versionCode = 14
         versionName = "1.0.0"
     }
     signingConfigs {

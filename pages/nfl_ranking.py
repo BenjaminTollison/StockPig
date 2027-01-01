@@ -44,7 +44,7 @@ week = int(week_column.selectbox(
     format_func=lambda number: nfl_model.week_name(season, number), key=f"nfl_rank_week_{season}",
 ))
 name = nfl_model.week_name(season, week)
-title = f"NFL Team Rankings entering {name}, {season}"
+title = f"NFL Team Rankings entering {nfl_model.week_title(season, week)}"
 head.write(title)
 record = ranking_page.trained_model("nfl", season, week, name, games, "NFL Scores")
 

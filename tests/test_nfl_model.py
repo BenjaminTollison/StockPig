@@ -195,6 +195,7 @@ class ForecastTests(unittest.TestCase):
     def test_playoff_rounds_before_and_after_the_season_grew(self):
         names = [nfl_model.week_name(2020, week) for week in (17, 18, 21)]
         self.assertEqual(names, ["Week 17", "Wild Card", "Super Bowl"])
+        self.assertEqual([nfl_model.week_title(2021, week) for week in (18, 19)], ["Week 18, 2021", "Wild Card, 2021 season"])
         names = [nfl_model.week_name(2021, week) for week in (18, 19, 22)]
         self.assertEqual(names, ["Week 18", "Wild Card", "Super Bowl"])
 

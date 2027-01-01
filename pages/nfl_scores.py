@@ -77,7 +77,7 @@ week = int(week_column.selectbox(
 ))
 
 name = nfl_model.week_name(season, week)
-title = f"NFL Predictions for {name}, {season}"
+title = f"NFL Predictions for {nfl_model.week_title(season, week)}"
 report = nfl_week(season, week, settings)
 if report is None:
     head.write(title)
