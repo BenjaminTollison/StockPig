@@ -1,0 +1,69 @@
+namespace forest
+
+// The random numbers behind scikit-learn's forests, number for number: NumPy's RandomState
+// (Mersenne Twister) and the small generator inside each tree.
+
+const LOW32: u64 = 4294967295
+/// 2^31 - 1: seeds are drawn from below this.
+const TOP_SEED: u64 = 2147483647
+
+pub struct Random {
+    state: Vec<u64>
+    at: u64
+}
+
+/// numpy.random.RandomState(seed)
+pub fn Random.new(seed: u64) -> Random {
+    let state: Vec<u64> = [seed & LOW32]
+    for i in 1..624 {
+        let last = state[i - 1]
+        state.push((1812433253 * (last ^ (last >> 30)) + i) & LOW32)
+    }
+    Random { state: move state, at: 624 }
+}
+
+priv fn next32(mut r: Random) -> u64 {
+    if r.at == 624 {
+        for i in 0..624 {
+            let y = (r.state[i] & 2147483648) | (r.state[(i + 1) % 624] & TOP_SEED)
+            let turned = r.state[(i + 397) % 624] ^ (y >> 1)
+            r.state[i] = if y & 1 == 1 { turned ^ 2567483615 } else { turned }
+        }
+        r.at = 0
+    }
+    let y = r.state[r.at]
+    r.at += 1
+    y = y ^ (y >> 11)
+    y = y ^ ((y << 7) & 2636928640)
+    y = y ^ ((y << 15) & 4022730752)
+    y ^ (y >> 18)
+}
+
+/// randint(0, below)
+pub fn Random.below(mut r: Random, below: u64) -> u64 {
+    let top = below - 1
+    if top == 0 {
+        return 0
+    }
+    let mask = top
+    for shift in [1u64, 2, 4, 8, 16] {
+        mask = mask | (mask >> shift)
+    }
+    loop {
+        let x = next32(mut r) & mask
+        if x <= top {
+            return x
+        }
+    }
+}
+
+/// The generator that chooses which inputs a split looks at.
+priv fn pick(mut state: u64, count: u64) -> u64 {
+    if state == 0 {
+        state = 1
+    }
+    state = state ^ ((state << 13) & LOW32)
+    state = state ^ (state >> 17)
+    state = state ^ ((state << 5) & LOW32)
+    (state & TOP_SEED) % count
+}

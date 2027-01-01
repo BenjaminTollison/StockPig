@@ -1,0 +1,5 @@
+<!-- assets/StockPig-logo.png whole, inside the part every launcher shows. No single-colour version on purpose. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/logo_green" />
+    <foreground android:drawable="@mipmap/ic_foreground" />
+</adaptive-icon>

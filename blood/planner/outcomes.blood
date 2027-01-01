@@ -1,0 +1,145 @@
+namespace planner
+
+// score_outcomes.py: every held-out prediction error, used once, is one possible final score.
+
+/// Below this many complete games, home and away errors are treated as independent.
+pub const MIN_PAIRED_GAMES: u64 = 20
+
+/// Equally likely (home error, away error) pairs.
+pub struct Errors {
+    home: Vec<f64>
+    away: Vec<f64>
+}
+
+pub fn Errors.new(paired_home: Vec<f64>, paired_away: Vec<f64>, all: Vec<f64>) -> Errors fails { Refused } {
+    if paired_home.len() >= MIN_PAIRED_GAMES {
+        return Errors { home: paired_home.clone(), away: paired_away.clone() }
+    }
+    if all.is_empty() {
+        fail Refused { message: "No validation residuals are available for score outcomes." }
+    }
+    let home: Vec<f64> = Vec.with_capacity(all.len() * all.len())
+    let away: Vec<f64> = Vec.with_capacity(all.len() * all.len())
+    for h in all {
+        for a in all {
+            home.push(h)
+            away.push(a)
+        }
+    }
+    Errors { home: move home, away: move away }
+}
+
+/// For a game where neither side is at home: each pair also counts the other way round.
+pub fn Errors.both_ways(errors: Errors) -> Errors {
+    let home = errors.home.clone()
+    let away = errors.away.clone()
+    for i in 0..errors.home.len() {
+        home.push(errors.away[i])
+        away.push(errors.home[i])
+    }
+    Errors { home: move home, away: move away }
+}
+
+/// A final score: the expected points plus one error, rounded half to even, never below zero.
+pub fn final_score(expected: f64, error: f64) -> u64 {
+    std.f64.max((expected + error).round_ties_even(), 0.0).to_u64()
+}
+
+pub fn scores(expected: f64, errors: Vec<f64>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(errors.len())
+    for e in errors {
+        out.push(final_score(expected, e))
+    }
+    out
+}
+
+/// Chances that home and away win. Equal scores count half for each: football has no ties.
+pub fn win_chances(home: Vec<u64>, away: Vec<u64>) -> (f64, f64) {
+    let home_wins: u64 = 0
+    let away_wins: u64 = 0
+    for i in 0..home.len() {
+        if home[i] > away[i] {
+            home_wins += 1
+        } else if away[i] > home[i] {
+            away_wins += 1
+        }
+    }
+    shares(home_wins, away_wins, home.len())
+}
+
+priv fn shares(home_wins: u64, away_wins: u64, games: u64) -> (f64, f64) {
+    let n = games.to_f64()
+    let half_tie = 0.5 * ((games - home_wins - away_wins).to_f64() / n)
+    (home_wins.to_f64() / n + half_tie, away_wins.to_f64() / n + half_tie)
+}
+
+/// Home and away wins over the first `past` errors.
+priv fn wins(expected_home: f64, expected_away: f64, home: Vec<f64>, away: Vec<f64>, past: u64) -> (u64, u64) {
+    let home_wins: u64 = 0
+    let away_wins: u64 = 0
+    for i in 0..past {
+        let ours = final_score(expected_home, home[i])
+        let theirs = final_score(expected_away, away[i])
+        if ours > theirs {
+            home_wins += 1
+        } else if theirs > ours {
+            away_wins += 1
+        }
+    }
+    (home_wins, away_wins)
+}
+
+/// win_chances() from the first `past` errors alone, without keeping the scores. `both` counts
+/// each pair the other way round too.
+pub fn quick_chances(expected_home: f64, expected_away: f64, errors: Errors, past: u64, both: bool) -> (f64, f64) {
+    let (home, away) = wins(expected_home, expected_away, errors.home, errors.away, past)
+    if !both {
+        return shares(home, away, past)
+    }
+    let (more_home, more_away) = wins(expected_home, expected_away, errors.away, errors.home, past)
+    shares(home + more_home, away + more_away, 2 * past)
+}
+
+/// The lowest score that at least `percent` % of outcomes don't exceed.
+pub fn percentile(outcomes: Vec<u64>, percent: u64) -> u64 {
+    let sorted = outcomes.clone()
+    sorted.sort()
+    let rank = (sorted.len() * percent + 99) / 100
+    sorted[std.num.max(rank, 1) - 1]
+}
+
+pub struct Bar {
+    score: u64
+    first: f64
+    second: f64
+}
+
+/// Two teams' score distributions on one axis, holding only scores that can happen.
+pub fn distributions(first: Vec<u64>, second: Vec<u64>) -> Vec<Bar> {
+    let top: u64 = 0
+    for s in first {
+        top = std.num.max(top, s)
+    }
+    for s in second {
+        top = std.num.max(top, s)
+    }
+    let first_counts: Vec<u64> = Vec.filled(top + 1, 0)
+    let second_counts: Vec<u64> = Vec.filled(top + 1, 0)
+    for s in first {
+        first_counts[s] += 1
+    }
+    for s in second {
+        second_counts[s] += 1
+    }
+    let bars: Vec<Bar> = []
+    for s in 0..top + 1 {
+        if first_counts[s] + second_counts[s] > 0 {
+            bars.push(Bar {
+                score: s
+                first: first_counts[s].to_f64() / first.len().to_f64()
+                second: second_counts[s].to_f64() / second.len().to_f64()
+            })
+        }
+    }
+    bars
+}

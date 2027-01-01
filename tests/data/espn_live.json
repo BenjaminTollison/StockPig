@@ -1,0 +1,788 @@
+{
+ "note": "ESPN's real answers of 1 January 2027, cut down to the fields the app reads.",
+ "college, 20:09": {
+  "events": [
+   {
+    "id": "401874320",
+    "shortName": "IOWA VS ND",
+    "competitions": [
+     {
+      "status": {
+       "clock": 419.0,
+       "displayClock": "6:59",
+       "period": 4,
+       "type": {
+        "id": "2",
+        "name": "STATUS_IN_PROGRESS",
+        "state": "in",
+        "completed": false,
+        "description": "In Progress",
+        "detail": "6:59 - 4th Quarter",
+        "shortDetail": "6:59 - 4th"
+       }
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "31",
+        "team": {
+         "id": "87",
+         "abbreviation": "ND"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "21",
+        "team": {
+         "id": "2294",
+         "abbreviation": "IOWA"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401874342",
+    "shortName": "BYU VS UGA",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Fri, January 1st at 4:00 PM EST",
+        "shortDetail": "1/1 - 4:00 PM EST"
+       }
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "61",
+         "abbreviation": "UGA"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "252",
+         "abbreviation": "BYU"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401874321",
+    "shortName": "TEX VS WAKE",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sat, January 2nd at 4:00 PM EST",
+        "shortDetail": "1/2 - 4:00 PM EST"
+       }
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "154",
+         "abbreviation": "WAKE"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "251",
+         "abbreviation": "TEX"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "nfl, 20:09": {
+  "events": [
+   {
+    "id": "401873156",
+    "shortName": "BAL @ CIN",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 5,
+       "type": {
+        "id": "3",
+        "name": "STATUS_FINAL",
+        "state": "post",
+        "completed": true,
+        "description": "Final",
+        "detail": "Final/OT",
+        "shortDetail": "Final/OT",
+        "altDetail": "OT"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "37",
+        "team": {
+         "id": "4",
+         "abbreviation": "CIN"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "30",
+        "team": {
+         "id": "33",
+         "abbreviation": "BAL"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873160",
+    "shortName": "WSH @ JAX",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sat, January 2nd at 4:30 PM EST",
+        "shortDetail": "1/2 - 4:30 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "30",
+         "abbreviation": "JAX"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "28",
+         "abbreviation": "WSH"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873158",
+    "shortName": "KC @ LAC",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sat, January 2nd at 8:00 PM EST",
+        "shortDetail": "1/2 - 8:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "24",
+         "abbreviation": "LAC"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "12",
+         "abbreviation": "KC"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873164",
+    "shortName": "NO @ ATL",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 1:00 PM EST",
+        "shortDetail": "1/3 - 1:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "1",
+         "abbreviation": "ATL"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "18",
+         "abbreviation": "NO"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873162",
+    "shortName": "IND @ CLE",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 1:00 PM EST",
+        "shortDetail": "1/3 - 1:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "5",
+         "abbreviation": "CLE"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "11",
+         "abbreviation": "IND"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873165",
+    "shortName": "NYG @ DAL",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 1:00 PM EST",
+        "shortDetail": "1/3 - 1:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "6",
+         "abbreviation": "DAL"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "19",
+         "abbreviation": "NYG"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873166",
+    "shortName": "PIT @ TEN",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 1:00 PM EST",
+        "shortDetail": "1/3 - 1:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "10",
+         "abbreviation": "TEN"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "23",
+         "abbreviation": "PIT"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873161",
+    "shortName": "BUF @ MIA",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 1:00 PM EST",
+        "shortDetail": "1/3 - 1:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "15",
+         "abbreviation": "MIA"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "2",
+         "abbreviation": "BUF"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873163",
+    "shortName": "MIN @ NYJ",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 1:00 PM EST",
+        "shortDetail": "1/3 - 1:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "20",
+         "abbreviation": "NYJ"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "16",
+         "abbreviation": "MIN"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873159",
+    "shortName": "LAR @ TB",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 1:00 PM EST",
+        "shortDetail": "1/3 - 1:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "27",
+         "abbreviation": "TB"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "14",
+         "abbreviation": "LAR"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873167",
+    "shortName": "SEA @ CAR",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 1:00 PM EST",
+        "shortDetail": "1/3 - 1:00 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "29",
+         "abbreviation": "CAR"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "26",
+         "abbreviation": "SEA"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873168",
+    "shortName": "LV @ ARI",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 4:05 PM EST",
+        "shortDetail": "1/3 - 4:05 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "22",
+         "abbreviation": "ARI"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "13",
+         "abbreviation": "LV"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873169",
+    "shortName": "DET @ CHI",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 4:25 PM EST",
+        "shortDetail": "1/3 - 4:25 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "3",
+         "abbreviation": "CHI"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "8",
+         "abbreviation": "DET"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873170",
+    "shortName": "PHI @ SF",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 4:25 PM EST",
+        "shortDetail": "1/3 - 4:25 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "25",
+         "abbreviation": "SF"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "21",
+         "abbreviation": "PHI"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873157",
+    "shortName": "DEN @ NE",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, January 3rd at 8:20 PM EST",
+        "shortDetail": "1/3 - 8:20 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "17",
+         "abbreviation": "NE"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "7",
+         "abbreviation": "DEN"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "401873171",
+    "shortName": "HOU @ GB",
+    "competitions": [
+     {
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Mon, January 4th at 8:15 PM EST",
+        "shortDetail": "1/4 - 8:15 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "score": "0",
+        "team": {
+         "id": "9",
+         "abbreviation": "GB"
+        }
+       },
+       {
+        "homeAway": "away",
+        "score": "0",
+        "team": {
+         "id": "34",
+         "abbreviation": "HOU"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

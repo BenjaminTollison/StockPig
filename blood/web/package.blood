@@ -1,0 +1,6 @@
+Package {
+    name: "web"
+    caps: []
+    deps: [Dep { name: "planner" }, Dep { name: "stats" }, Dep { name: "forest" }]
+    ffi: Ffi { symbols: ["stockpig_plan", "stockpig_game", "stockpig_outcomes", "stockpig_form", "stockpig_ratings", "stockpig_chances", "stockpig_grow", "stockpig_predict"] }
+}

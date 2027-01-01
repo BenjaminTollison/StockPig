@@ -1,18 +1,27 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import polars as pl
 import streamlit as st
-import torch
 
 from scipy.stats import norm
 
-import sportsdataverse as sdv
-
-from sportsdataverse.cfb.cfb_ratings import cfb_ratings
+import cfb_data
+import charts
+import paper
+from data_watch import data_line, data_version, first_seen
+from rating_data import team_ratings
 from sportsdataverse.cfb.cfb_game_predict import cfb_predict_games
 
-DEVICE = torch.device(
-    "cuda:0" if torch.cuda.is_available() else "cpu"
+try:
+    import torch
+except ImportError:  # NumPy fallback if PyTorch is not installed.
+    torch = None
+
+GPU_AVAILABLE = torch is not None and torch.cuda.is_available()
+DEVICE = None if torch is None else torch.device(
+    "cuda:0" if GPU_AVAILABLE else "cpu"
 )
 
 # ---------------------------------------------------------
@@ -23,7 +32,7 @@ SEASON = 2026
 
 st.set_page_config(
     page_title="SEC Monte-Carlo Score Predictor",
-    page_icon="🏈",
+
     layout="wide",
 )
 
@@ -32,19 +41,15 @@ st.set_page_config(
 # DATA
 # ---------------------------------------------------------
 
-@st.cache_data(ttl=3600)
-def load_schedule(season: int):
-    """
-    Load current + previous season.
+# The schedule uses the first and last of these; the ratings use the last two.
+SEASONS = (SEASON - 2, SEASON - 1, SEASON)
 
-    Previous season is useful for estimating uncertainty
-    and early-season fallback information.
-    """
 
-    schedule = sdv.cfb.load_cfb_schedule(
-        seasons=[season - 2, season],
-        return_as_pandas=True,
-    )
+@st.cache_data(show_spinner=False, max_entries=2)
+def load_schedule(version):
+    """The season, and the one two years before for estimating uncertainty."""
+
+    schedule = cfb_data.load_schedule([SEASON - 2, SEASON], lambda raw: raw, check=False)
 
     schedule["start_date"] = pd.to_datetime(
         schedule["start_date"],
@@ -53,18 +58,6 @@ def load_schedule(season: int):
     )
 
     return schedule
-
-
-@st.cache_resource(ttl=3600)
-def load_pbp(season: int):
-    """
-    Keep this as Polars because SportsDataverse's
-    efficiency_ratings() expects a Polars DataFrame.
-    """
-
-    return sdv.cfb.load_cfb_pbp(
-        seasons=[season - 2, season]
-    )
 
 
 # ---------------------------------------------------------
@@ -137,10 +130,12 @@ def get_sec_games(
 # RATINGS
 # ---------------------------------------------------------
 
+@st.cache_data(show_spinner="Rating the teams...", max_entries=20)
 def make_ratings(
-    schedule: pd.DataFrame,
+    _schedule: pd.DataFrame,
     season: int,
     week,
+    version,
 ):
     """
     Build opponent-adjusted ratings using only games that occurred
@@ -151,9 +146,9 @@ def make_ratings(
     """
 
     # Get all games from the week we're trying to predict.
-    week_games = schedule[
-        (schedule["season"] == season)
-        & (schedule["week"] == week)
+    week_games = _schedule[
+        (_schedule["season"] == season)
+        & (_schedule["week"] == week)
     ].copy()
 
     if week_games.empty:
@@ -161,8 +156,7 @@ def make_ratings(
             f"No games found for season {season}, week {week}"
         )
 
-    # SportsDataverse's cfb_ratings() uses an as_of_date boundary:
-    # only games with date < as_of_date are included.
+    # Only games with date < as_of_date are included.
     #
     # By choosing the earliest kickoff date of the selected week,
     # NO games from that week leak into our ratings.
@@ -181,16 +175,7 @@ def make_ratings(
 
     as_of_date = first_game_date.date()
 
-    ratings = cfb_ratings(
-        seasons=[season - 1, season],
-        as_of_date=as_of_date,
-
-        # Important for SEC schedules because many early-season
-        # opponents are FCS schools.
-        fbs_only=False,
-
-        return_as_pandas=False,
-    )
+    ratings = team_ratings([season - 1, season], as_of_date)
 
     return ratings
 
@@ -264,11 +249,15 @@ def predict_games(
         ratings,
     )
 
-    predictions = cfb_predict_games(
-        games,
-        ratings,
-        return_as_pandas=True,
-    )
+    # The library asks for last season's pace to steady this season's. These ratings already
+    # pool both seasons, and supplying it moved the average totals error by only 0.02 points.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*prior_off_pace")
+        predictions = cfb_predict_games(
+            games,
+            ratings,
+            return_as_pandas=True,
+        )
 
     predictions["game_id"] = (
         predictions["game_id"]
@@ -367,14 +356,24 @@ def simulate_game(
     total_sd,
     n=30000,
 ):
-    if torch.cuda.is_available():
+    if GPU_AVAILABLE:
         n=int(1e6)
     seed = 42
+
+    if torch is None:
+        rng = np.random.default_rng(seed)
+        margin = rng.standard_normal(n) * float(margin_sd) + float(row["exp_margin"])
+        total = rng.standard_normal(n) * float(total_sd) + float(row["exp_total"])
+        return (
+            np.clip(np.rint((total + margin) / 2), 0, None).astype(int),
+            np.clip(np.rint((total - margin) / 2), 0, None).astype(int),
+        )
+
     generator = torch.Generator(device=DEVICE)
     generator.manual_seed(seed)
 
     simulated_margin = (
-        torch.rand(
+        torch.randn(
             n,
             device=DEVICE,
             dtype=torch.float32,
@@ -428,17 +427,16 @@ def score_distribution(scores):
 # DASHBOARD
 # ---------------------------------------------------------
 
-st.title("🏈 SEC Monte-Carlo Weekly Score Predictor")
-
-st.caption(
-    "Expected scores and simulated score probabilities "
-    "using SportsDataverse CFB efficiency ratings."
+head = paper.start("Monte-Carlo Cross-Check")
+st.markdown(
+    "**A development cross-check, not a recommendation.** It predicts SEC games with SportsDataverse's own ratings model, "
+    "so the other pages' statistics can be compared with an independent one."
 )
 
-
-schedule = load_schedule(SEASON)
-
-pbp = load_pbp(SEASON)
+used_version = data_version("college", SEASONS)
+schedule = load_schedule(used_version)
+version = first_seen(used_version, data_version("college", SEASONS))
+data_line("college", SEASONS, version)
 
 default_week = get_default_week(
     schedule,
@@ -456,7 +454,7 @@ available_weeks = sorted(
 )
 
 
-week = st.sidebar.selectbox(
+week = st.selectbox(
     "Week",
     available_weeks,
     index=(
@@ -465,13 +463,6 @@ week = st.sidebar.selectbox(
         else 0
     ),
 )
-
-if torch.cuda.is_available():
-    st.sidebar.success(
-        f"GPU acceleration: {torch.cuda.get_device_name(0)}"
-    )
-else:
-    st.sidebar.warning("GPU unavailable — using CPU")
 
 sec_games = get_sec_games(
     schedule,
@@ -490,10 +481,10 @@ if sec_games.empty:
 
 
 ratings = make_ratings(
-    #pbp,
     schedule,
     SEASON,
-    week,
+    int(week),
+    version,
 )
 
 
@@ -512,45 +503,19 @@ margin_sd = estimate_margin_sd(predictions)
 # SUMMARY TABLE
 # ---------------------------------------------------------
 
-summary = predictions[
-    [
-        "away_team",
-        "home_team",
-        "expected_away_score",
-        "expected_home_score",
-        "home_win_prob",
-    ]
-].copy()
-
-
-summary["expected_away_score"] = (
-    summary["expected_away_score"].round(1)
+head.write(f"Monte-Carlo Cross-Check for Week {week}, {SEASON}")
+paper.section("Predicted scores")
+paper.table(
+    pd.DataFrame({
+        "Away": predictions["away_team"], "Home": predictions["home_team"],
+        "Away points": predictions["expected_away_score"], "Home points": predictions["expected_home_score"],
+        "Home wins": [paper.percent(chance, 1) for chance in predictions["home_win_prob"]],
+    }),
+    f"SportsDataverse's expected scores for Week {week}.", **{"Away points": ".1f", "Home points": ".1f"},
 )
-
-summary["expected_home_score"] = (
-    summary["expected_home_score"].round(1)
-)
-
-summary["home_win_prob"] = (
-    summary["home_win_prob"] * 100
-).round(1)
-
-
-summary.columns = [
-    "Away",
-    "Home",
-    "Away Expected",
-    "Home Expected",
-    "Home Win %",
-]
-
-
-st.subheader(f"SEC Week {week}")
-
-st.dataframe(
-    summary,
-    use_container_width=True,
-    hide_index=True,
+st.caption(
+    "On 99 SEC games from alternate weeks of 2025 and 2026, these totals ran 3.3 points high on average "
+    "(standard error 1.8)."
 )
 
 
@@ -565,8 +530,9 @@ game_labels = {
 }
 
 
+paper.section("One game in detail")
 selected_game = st.selectbox(
-    "Select matchup",
+    "Game",
     list(game_labels.keys()),
     format_func=lambda x: game_labels[x],
 )
@@ -585,147 +551,34 @@ home_scores, away_scores = simulate_game(
 
 
 # ---------------------------------------------------------
-# GAME HEADER
+# ONE GAME
 # ---------------------------------------------------------
 
-st.header(
-    f'{game["away_team"]} @ {game["home_team"]}'
+sides = (
+    (game["away_team"], game["expected_away_score"], 1 - game["home_win_prob"], away_scores),
+    (game["home_team"], game["expected_home_score"], game["home_win_prob"], home_scores),
 )
-
-
-col1, col2, col3 = st.columns(3)
-
-
-with col1:
-
-    st.metric(
-        f'{game["away_team"]} expected',
-        f'{game["expected_away_score"]:.1f}',
+for column, (team, expected, win, scores) in zip(st.columns(2), sides):
+    column.metric(team, f"{expected:.1f} points")
+    column.markdown(
+        f"Wins **{paper.percent(win, 1)}** of the time. Scores {np.percentile(scores, 10):.0f} to "
+        f"{np.percentile(scores, 90):.0f} in 80% of simulations."
     )
-
-
-with col2:
-
-    st.metric(
-        f'{game["home_team"]} expected',
-        f'{game["expected_home_score"]:.1f}',
-    )
-
-
-with col3:
-
-    st.metric(
-        f'{game["home_team"]} win probability',
-        f'{game["home_win_prob"] * 100:.1f}%',
-    )
-
-
-# ---------------------------------------------------------
-# DISTRIBUTIONS
-# ---------------------------------------------------------
-
-away_distribution = score_distribution(
-    away_scores
+simulated = np.mean(home_scores > away_scores) + np.mean(home_scores == away_scores) / 2
+st.caption(
+    f"{game['home_team']} wins {paper.percent(simulated, 1)} of the simulated games, with ties split, and "
+    f"{paper.percent(game['home_win_prob'], 1)} by the ratings alone. The two should be close."
 )
-
-home_distribution = score_distribution(
-    home_scores
+paper.figure(
+    charts.team_scores([(team, scores) for team, _, _, scores in sides]),
+    f"How often each team lands in each three-point band, in {len(home_scores):,} simulated games.",
 )
-
-
-left, right = st.columns(2)
-
-
-with left:
-
-    st.subheader(
-        game["away_team"]
-    )
-
-    st.bar_chart(
-        away_distribution,
-        x="Score",
-        y="Probability",
-    )
-
-    st.write(
-        "80% score range:",
-        f"{np.percentile(away_scores, 10):.0f}"
-        " – "
-        f"{np.percentile(away_scores, 90):.0f}",
-    )
-
-
-with right:
-
-    st.subheader(
-        game["home_team"]
-    )
-
-    st.bar_chart(
-        home_distribution,
-        x="Score",
-        y="Probability",
-    )
-
-    st.write(
-        "80% score range:",
-        f"{np.percentile(home_scores, 10):.0f}"
-        " – "
-        f"{np.percentile(home_scores, 90):.0f}",
-    )
-
-
-# ---------------------------------------------------------
-# MOST LIKELY EXACT SCORES
-# ---------------------------------------------------------
-
-st.subheader("Most likely exact scores")
-
-
-away_top = (
-    away_distribution
-    .sort_values(
-        "Probability",
-        ascending=False,
-    )
-    .head(10)
-    .copy()
+tops = [score_distribution(scores).sort_values("Probability", ascending=False).head(10) for _, _, _, scores in sides]
+paper.table(
+    pd.DataFrame({
+        column: values for (team, *_), top in zip(sides, tops)
+        for column, values in ((team, top["Score"].to_numpy()), (f"{team} chance", top["Probability"].to_numpy()))
+    }),
+    "The likeliest exact scores for each team, separately.",
+    **{f"{team} chance": ".1%" for team, *_ in sides},
 )
-
-home_top = (
-    home_distribution
-    .sort_values(
-        "Probability",
-        ascending=False,
-    )
-    .head(10)
-    .copy()
-)
-
-
-away_top["Probability"] *= 100
-home_top["Probability"] *= 100
-
-
-left, right = st.columns(2)
-
-
-with left:
-
-    st.write(game["away_team"])
-
-    st.dataframe(
-        away_top,
-        hide_index=True,
-    )
-
-
-with right:
-
-    st.write(game["home_team"])
-
-    st.dataframe(
-        home_top,
-        hide_index=True,
-    )

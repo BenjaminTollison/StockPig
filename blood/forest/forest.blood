@@ -1,0 +1,341 @@
+namespace forest
+
+// Random forest regression that grows the same trees as scikit-learn 1.9's RandomForestRegressor
+// (squared error, bootstrap, no missing inputs). Inputs are rounded to 32 bits, as there. The match
+// is exact when the targets are whole numbers, as scores are: then every sum is exact, so the
+// order rows are added in can't matter.
+
+/// The smallest difference between two values of an input that can be split on.
+const APART: f32 = 0.0000001
+const EPSILON: f64 = 0.0000000000000002220446049250313
+
+pub struct Rules {
+    min_leaf: u64
+    /// How many inputs each split looks at.
+    looks_at: u64
+}
+
+/// Nodes in the order they were made; the root is first. `left` is 0 for a leaf.
+pub struct Tree {
+    input: Vec<u32>
+    cut: Vec<f64>
+    left: Vec<u32>
+    right: Vec<u32>
+    value: Vec<f64>
+    /// How much each input reduced the squared error, adding up to 1.
+    importance: Vec<f64>
+}
+
+/// Rows and inputs, with every input's rows sorted once for all trees.
+pub struct Data {
+    rows: u64
+    inputs: u64
+    /// Input by input.
+    x: Vec<f32>
+    y: Vec<f64>
+    sorted: Vec<u32>
+}
+
+/// `x` is row by row.
+pub fn Data.new(x: [f64], y: [f64]) -> Data {
+    let rows = y.len()
+    let inputs = x.len() / rows
+    let columns: Vec<f32> = Vec.with_capacity(x.len())
+    let sorted: Vec<u32> = Vec.with_capacity(x.len())
+    for k in 0..inputs {
+        let order: Vec<(f32, u32)> = Vec.with_capacity(rows)
+        for r in 0..rows {
+            let v = x[r * inputs + k].to_f32()
+            columns.push(v)
+            order.push((v, r.to_u32()))
+        }
+        order.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else if a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+        for pair in order {
+            sorted.push(pair.1)
+        }
+    }
+    Data { rows, inputs, x: move columns, y: y.to_vec(), sorted: move sorted }
+}
+
+@derive(Copy)
+priv struct Waiting {
+    start: u64
+    end: u64
+    parent: u64
+    is_left: bool
+    impurity: f64
+    constants: u64
+}
+
+@derive(Copy)
+priv struct Split {
+    input: u64
+    /// Where the right side starts; the node's end when nothing was found.
+    at: u64
+    cut: f64
+    gain: f64
+}
+
+pub fn grow(data: Data, seed: u64, rules: Rules) -> Tree {
+    let n = data.rows
+    let inputs = data.inputs
+    // Each tree draws its rows and its own generator from the same seed.
+    let draws = Random.new(seed)
+    let weight: Vec<f64> = Vec.filled(n, 0.0)
+    for _ in 0..n {
+        weight[draws.below(n)] += 1.0
+    }
+    let own = Random.new(seed)
+    let state = own.below(TOP_SEED)
+
+    // Each input's drawn rows in order; a node is the same stretch of every one.
+    let used: u64 = 0
+    for w in weight {
+        if w > 0.0 {
+            used += 1
+        }
+    }
+    let rows: Vec<u32> = Vec.with_capacity(used * inputs)
+    for r in data.sorted {
+        if weight[r.to_u64()] > 0.0 {
+            rows.push(r)
+        }
+    }
+    let spare: Vec<u32> = Vec.filled(used, 0)
+    let goes_left: Vec<bool> = Vec.filled(n, false)
+    let order: Vec<u64> = []
+    for k in 0..inputs {
+        order.push(k)
+    }
+    let constant: Vec<u64> = Vec.filled(inputs, 0)
+
+    let tree = Tree { input: [], cut: [], left: [], right: [], value: [], importance: Vec.filled(inputs, 0.0) }
+    let waiting: Vec<Waiting> = [Waiting { start: 0, end: used, parent: 0, is_left: false, impurity: 0.0, constants: 0 }]
+    while !waiting.is_empty() {
+        let node = waiting[waiting.len() - 1]
+        let _ = waiting.pop() ?? node
+        let id = tree.value.len()
+        let size = node.end - node.start
+        let count: f64 = 0.0
+        let sum: f64 = 0.0
+        let squares: f64 = 0.0
+        for p in node.start..node.end {
+            let r = rows[p].to_u64()
+            count += weight[r]
+            sum += weight[r] * data.y[r]
+            squares += weight[r] * data.y[r] * data.y[r]
+        }
+        let impurity = if id == 0 { spread(squares, sum, count) } else { node.impurity }
+        if id > 0 {
+            if node.is_left {
+                tree.left[node.parent] = id.to_u32()
+            } else {
+                tree.right[node.parent] = id.to_u32()
+            }
+        }
+        tree.input.push(0)
+        tree.cut.push(0.0)
+        tree.left.push(0)
+        tree.right.push(0)
+        tree.value.push(sum / count)
+        if size < 2 * rules.min_leaf || impurity <= EPSILON {
+            continue
+        }
+
+        // Look at some of the inputs, in random order. `order` keeps those known not to vary here first.
+        let best = Split { input: 0, at: node.end, cut: 0.0, gain: std.f64.NEG_INFINITY }
+        let open = inputs
+        let known = node.constants
+        let found: u64 = 0
+        let drawn: u64 = 0
+        let looked: u64 = 0
+        while open > known + found && (looked < rules.looks_at || looked <= found + drawn) {
+            looked += 1
+            let j = drawn + pick(mut state, open - found - drawn)
+            if j < known {
+                swap(mut order, drawn, j)
+                drawn += 1
+                continue
+            }
+            j += found
+            let input = order[j]
+            let from = input * used
+            let column = input * n
+            let low = data.x[column + rows[from + node.start].to_u64()]
+            let high = data.x[column + rows[from + node.end - 1].to_u64()]
+            if high <= low + APART {
+                swap(mut order, j, known + found)
+                found += 1
+                continue
+            }
+            open -= 1
+            swap(mut order, open, j)
+
+            let left_count: f64 = 0.0
+            let left_sum: f64 = 0.0
+            let value = low
+            for p in node.start..node.end - rules.min_leaf {
+                let r = rows[from + p].to_u64()
+                left_count += weight[r]
+                left_sum += weight[r] * data.y[r]
+                let next = data.x[column + rows[from + p + 1].to_u64()]
+                if next > value + APART && p + 1 - node.start >= rules.min_leaf {
+                    let right_sum = sum - left_sum
+                    let gain = left_sum * left_sum / left_count + right_sum * right_sum / (count - left_count)
+                    if gain > best.gain {
+                        best = Split { input, at: p + 1, cut: value.to_f64() / 2.0 + next.to_f64() / 2.0, gain }
+                    }
+                }
+                value = next
+            }
+        }
+        for i in 0..known {
+            order[i] = constant[i]
+        }
+        for i in known..known + found {
+            constant[i] = order[i]
+        }
+        if best.at >= node.end {
+            continue
+        }
+
+        let left_count: f64 = 0.0
+        let left_sum: f64 = 0.0
+        let left_squares: f64 = 0.0
+        for p in node.start..node.end {
+            let r = rows[best.input * used + p].to_u64()
+            goes_left[r] = p < best.at
+            if p < best.at {
+                left_count += weight[r]
+                left_sum += weight[r] * data.y[r]
+                left_squares += weight[r] * data.y[r] * data.y[r]
+            }
+        }
+        let right_count = count - left_count
+        let left_impurity = spread(left_squares, left_sum, left_count)
+        let right_impurity = spread(squares - left_squares, sum - left_sum, right_count)
+        let better = impurity - right_count / count * right_impurity - left_count / count * left_impurity
+        // Scaled by the node's share of all rows, which is never above 1.
+        if count / n.to_f64() * better + EPSILON < 0.0 {
+            continue
+        }
+        for k in 0..inputs {
+            let from = k * used
+            let next = from + node.start
+            let kept: u64 = 0
+            for p in from + node.start..from + node.end {
+                let r = rows[p]
+                if goes_left[r.to_u64()] {
+                    rows[next] = r
+                    next += 1
+                } else {
+                    spare[kept] = r
+                    kept += 1
+                }
+            }
+            for i in 0..kept {
+                rows[next + i] = spare[i]
+            }
+        }
+        tree.input[id] = best.input.to_u32()
+        tree.cut[id] = best.cut
+        tree.importance[best.input] += count * impurity - left_count * left_impurity - right_count * right_impurity
+        waiting.push(Waiting { start: best.at, end: node.end, parent: id, is_left: false, impurity: right_impurity, constants: known + found })
+        waiting.push(Waiting { start: node.start, end: best.at, parent: id, is_left: true, impurity: left_impurity, constants: known + found })
+    }
+    let total: f64 = 0.0
+    for x in tree.importance {
+        total += x
+    }
+    if total > 0.0 {
+        for k in 0..inputs {
+            tree.importance[k] = tree.importance[k] / total
+        }
+    }
+    tree
+}
+
+/// The squared error around the average.
+priv fn spread(squares: f64, sum: f64, count: f64) -> f64 {
+    let average = sum / count
+    squares / count - average * average
+}
+
+priv fn swap(mut list: Vec<u64>, a: u64, b: u64) {
+    let kept = list[a]
+    list[a] = list[b]
+    list[b] = kept
+}
+
+/// Trees one after another, for keeping and using later. A node's left side is always the next node.
+/// `number` is where a node splits, or a leaf's answer. `link` holds two per node: the input it
+/// splits on and its right side, which is 0 for a leaf. `sizes` is how many nodes each tree has.
+pub struct Kept {
+    number: [f64]
+    link: [u32]
+    sizes: [u32]
+}
+
+/// Grows trees `first` to `first + count` of a forest, adding each one's answers for `asked` to
+/// `out` and its importances to `importance`. With room in `sizes`, the trees are also written out.
+/// Returns how many nodes they have.
+pub fn grow_many(x: [f64], y: [f64], asked: [f64], seed: u64, first: u64, count: u64, rules: Rules, mut out: [f64], mut importance: [f64], mut number: [f64], mut link: [u32], mut sizes: [u32]) -> u64 {
+    let data = Data.new(x, y)
+    let seeds = Random.new(seed)
+    for _ in 0..first {
+        let _ = seeds.below(TOP_SEED)
+    }
+    let nodes: u64 = 0
+    for t in 0..count {
+        let tree = grow(data, seeds.below(TOP_SEED), rules)
+        let size = tree.value.len()
+        for i in 0..out.len() {
+            out[i] += tree.answer(asked[i * data.inputs..(i + 1) * data.inputs])
+        }
+        for k in 0..data.inputs {
+            importance[k] += tree.importance[k]
+        }
+        if t < sizes.len() {
+            sizes[t] = size.to_u32()
+            for i in 0..size {
+                let leaf = tree.left[i] == 0
+                number[nodes + i] = if leaf { tree.value[i] } else { tree.cut[i] }
+                link[2 * (nodes + i)] = tree.input[i]
+                link[2 * (nodes + i) + 1] = if leaf { 0 } else { tree.right[i] }
+            }
+        }
+        nodes += size
+    }
+    nodes
+}
+
+/// One tree's answer for one row of inputs.
+priv fn Tree.answer(t: Tree, row: [f64]) -> f64 {
+    let at: u64 = 0
+    while t.left[at] != 0 {
+        at = if row[t.input[at].to_u64()].to_f32().to_f64() <= t.cut[at] { t.left[at].to_u64() } else { t.right[at].to_u64() }
+    }
+    t.value[at]
+}
+
+/// The average answer of kept trees for each row of `asked`.
+pub fn predict(trees: Kept, asked: [f64], mut out: [f64]) {
+    if out.is_empty() {
+        return
+    }
+    let inputs = asked.len() / out.len()
+    for i in 0..out.len() {
+        let total: f64 = 0.0
+        let root: u64 = 0
+        for size in trees.sizes {
+            let at = root
+            while trees.link[2 * at + 1] != 0 {
+                let value = asked[i * inputs + trees.link[2 * at].to_u64()].to_f32().to_f64()
+                at = if value <= trees.number[at] { at + 1 } else { root + trees.link[2 * at + 1].to_u64() }
+            }
+            total += trees.number[at]
+            root += size.to_u64()
+        }
+        out[i] = total / trees.sizes.len().to_f64()
+    }
+}

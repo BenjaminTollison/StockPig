@@ -2,7 +2,7 @@
 
 Generated from predictor_model.py so other Streamlit pages can reuse the same
 SportsDataverse normalization, leakage-safe feature engineering, Random Forest
-training, validation residuals, and Monte Carlo simulation without executing
+training, week-by-week testing, and exact score outcomes without executing
 the predictor page UI.
 """
 
@@ -10,68 +10,43 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+import os
 from typing import Iterable
 
 import numpy as np
 import pandas as pd
-import streamlit as st
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
-import sportsdataverse as sdv
+from cfb_data import load_pbp, load_schedule
+import held_out
+import nfl_model
+from team_stats import FeatureContext, get_team_defense, get_team_offense, join_contexts, make_feature_context
 import stat_processing
-
-try:
-    import torch
-except ImportError:  # CPU-only fallback if PyTorch is not installed.
-    torch = None
-
-
-def _detect_torch_device():
-    if torch is None:
-        return None
-    try:
-        if torch.cuda.is_available():
-            return torch.device("cuda:0")
-    except Exception:
-        pass
-    return torch.device("cpu")
-
-
-TORCH_DEVICE = _detect_torch_device()
-GPU_ACCELERATION_AVAILABLE = bool(
-    torch is not None
-    and TORCH_DEVICE is not None
-    and TORCH_DEVICE.type == "cuda"
-)
-
-
-def accelerator_name() -> str:
-    if GPU_ACCELERATION_AVAILABLE:
-        try:
-            return str(torch.cuda.get_device_name(0))
-        except Exception:
-            return "ROCm GPU"
-    return "CPU"
-
 
 
 # =============================================================================
 # Configuration
 # =============================================================================
 
-DEFAULT_SEASON = datetime.now(timezone.utc).year
+
+
+def season_of(day: datetime) -> int:
+    """A season runs into January. From July on, the next one is the one to look at."""
+    return day.year if day.month >= 7 else day.year - 1
+
+
+DEFAULT_SEASON = season_of(datetime.now(timezone.utc))
 TRAIN_START_SEASON = 2024
 LOOKBACK_GAMES = 8
-VALIDATION_FRACTION = 0.20
-MONTE_CARLO_SIMS = int(1e7)
-RANDOM_SEED = 42
+# Chosen on the weeks of 2024 and 2025. More trees gave the same accuracy.
+TREES, MIN_LEAF, MAX_FEATURES, RANDOM_SEED = 300, 40, 0.80, 42
+RATING_PENALTY, RATING_HALF_LIFE_WEEKS = 1.0, 10.0
+WEEKS = 22                   # in a season, bowls and playoffs included
+# A past week is only tested when the forest has this many earlier games to learn from.
+EARLIER_GAMES = 40
+THREADS = min(4, os.cpu_count() or 1)
 
-if torch.cuda.is_available():
-    MONTE_CARLO_SIMS = 1_000_000
-else:
-    MONTE_CARLO_SIMS = 30_000
 # Current SEC membership. Numeric ids are ESPN team ids.
 # These are used as a fallback when a schedule loader does not expose conference
 # names directly.
@@ -94,7 +69,30 @@ SEC_TEAM_IDS = {
     238,   # Vanderbilt
 }
 
-FEATURE_COLUMNS = list(stat_processing.MATCHUP_FEATURES)
+RATING_COLUMNS = ["rating", "opponent_rating"]
+FEATURE_COLUMNS = [*stat_processing.MATCHUP_FEATURES, *RATING_COLUMNS]
+
+# What each input is, in words. The defence is the opponent's.
+FEATURE_LABELS = {
+    "is_home": "Playing at home",
+    "off_epa_per_play": "Offence: expected points added per play",
+    "off_pass_epa_per_play": "Offence: per pass play",
+    "off_rush_epa_per_play": "Offence: per rush",
+    "off_success_rate": "Offence: share of plays that gained expected points",
+    "off_pass_rate": "Offence: share of plays that were passes",
+    "off_turnover_rate": "Offence: turnovers per play",
+    "off_points_per_game": "Offence: points per game",
+    "off_plays_per_game": "Offence: plays per game",
+    "def_epa_allowed_per_play": "Defence: expected points allowed per play",
+    "def_pass_epa_allowed_per_play": "Defence: per pass play",
+    "def_rush_epa_allowed_per_play": "Defence: per rush",
+    "def_success_rate_allowed": "Defence: share of plays that gained expected points",
+    "def_sack_rate": "Defence: sacks per pass play",
+    "def_turnover_forced_rate": "Defence: turnovers won per play",
+    "def_points_allowed_per_game": "Defence: points allowed per game",
+    "rating": "Opponent-adjusted scoring rating (points)",
+    "opponent_rating": "The opponent's scoring rating (points)",
+}
 
 
 
@@ -272,6 +270,12 @@ def normalize_schedule(raw_schedule) -> pd.DataFrame:
         ["neutral_site", "neutralSite"],
         default=False,
     ).fillna(False).astype(bool)
+
+    kind = _series_or_default(raw, ["season_type"], default="").astype(str).str.lower()
+    divisions = [_series_or_default(raw, [side + "_division"], default="") for side in ("home", "away")]
+    out["home_fbs"], out["away_fbs"] = (division.eq("fbs") for division in divisions)
+    # Top-division bowls and playoff games.
+    out["bowl"] = kind.eq("postseason") & out["home_fbs"] & out["away_fbs"]
 
     out = out.dropna(subset=["game_id", "season", "week", "home_id", "away_id"])
     out[["game_id", "season", "week", "home_id", "away_id"]] = out[
@@ -574,151 +578,81 @@ def normalize_pbp_for_stats(raw_pbp, schedule: pd.DataFrame) -> pd.DataFrame:
 # =============================================================================
 
 
-def _load_cfb_schedule(seasons: list[int]) -> pd.DataFrame:
-    try:
-        raw = sdv.cfb.load_cfb_schedule(
-            seasons=seasons,
-            return_as_pandas=True,
-        )
-    except TypeError:
-        raw = sdv.cfb.load_cfb_schedule(seasons=seasons)
-    return _as_pandas(raw)
+@dataclass(frozen=True)
+class CollegeData:
+    """What the model needs from the plays: each team's added-up games, and the schedule."""
+
+    context: FeatureContext
+    schedule: pd.DataFrame
+    pbp_game_ids: frozenset[int]
 
 
-def _load_cfb_pbp(seasons: list[int]) -> pd.DataFrame:
-    """Load the current SportsDataverse CFB PBP surface.
+def college_seasons(first_training_season: int, target_season: int) -> list[int]:
+    return list(range(int(first_training_season) - 1, int(target_season) + 1))
 
-    Prefer load_cfb_pbp() because the dashboard may include the current season.
-    Older package builds can fall back to load_cfb_pbp_r().
+
+def load_college_data(first_training_season: int, target_season: int, check: bool = True) -> CollegeData:
+    """Also loads the season before the first, so its early weeks have games to look back on."""
+    seasons = college_seasons(first_training_season, target_season)
+    schedule = load_schedule(seasons, normalize_schedule, check)
+    contexts, games = [], set()
+    for pbp in load_pbp(seasons, schedule, normalize_pbp_for_stats, check):
+        contexts.append(make_feature_context(pbp))
+        games.update(pbp["game_id"].unique().tolist())
+        del pbp  # before the next season is read
+    return CollegeData(join_contexts(contexts), schedule, frozenset(games))
+
+
+class Ratings:
+    """Points every team would be expected to score, from the scores before each week alone.
+
+    As nfl_model.scoring_ratings does for the NFL, over every game with a top-division team.
+    Teams of the lower divisions, which play few of these games, are rated as one team, by the
+    division they were in at the time: nothing here may depend on later weeks.
     """
 
-    loader = getattr(sdv.cfb, "load_cfb_pbp", None)
-    if loader is None:
-        loader = getattr(sdv.cfb, "load_cfb_pbp_r", None)
-
-    if loader is None:
-        raise AttributeError(
-            "sportsdataverse.cfb exposes neither load_cfb_pbp nor load_cfb_pbp_r"
+    def __init__(self, schedule: pd.DataFrame, season: int, week: int):
+        games = games_before_target(schedule, season, week)
+        games = games[(games["home_fbs"] | games["away_fbs"]) & games["home_score"].notna() & games["away_score"].notna()]
+        games = games.assign(order=games["season"] * WEEKS + games["week"]).sort_values(["order", "game_id"])
+        # Two rows per game, home then away.
+        home, away = (
+            [self._name(team, top) for team, top in zip(games[side + "_id"], games[side + "_fbs"])] for side in ("home", "away")
         )
-
-    try:
-        raw = loader(
-            seasons=seasons,
-            return_as_pandas=True,
+        teams = np.unique(np.array([*home, *away], dtype=str))
+        self.place = {team: i for i, team in enumerate(teams)}
+        ours = np.array([[self.place[h], self.place[a]] for h, a in zip(home, away)], int).reshape(-1, 2)
+        at_home = np.column_stack([~games["neutral_site"].to_numpy(bool), np.zeros(len(games), bool)])
+        target = int(season) * WEEKS + int(week)
+        # The last row has no score: it takes the fit on to the target week, past the newest results.
+        found, self.solution = nfl_model.weekly_ratings(
+            np.r_[np.repeat(games["order"].to_numpy(int), 2), target], np.r_[at_home.ravel().astype(float), 0.0],
+            np.r_[ours.ravel(), 0], np.r_[ours[:, ::-1].ravel(), 0],
+            np.r_[games[["home_score", "away_score"]].to_numpy(float).ravel(), np.nan], max(len(teams), 1), target,
+            RATING_PENALTY, RATING_HALF_LIFE_WEEKS,
         )
-    except TypeError:
-        raw = loader(seasons=seasons)
+        # Before each past game: the home and the away team's expected points. Not in the first season,
+        # when the week the ratings begin depends on how many teams turn up later.
+        first = games["season"].min()
+        self.before = {
+            int(game): (float(h), float(a))
+            for game, year, (h, a) in zip(games["game_id"], games["season"], found[:-1].reshape(-1, 2)) if year > first
+        }
 
-    return _as_pandas(raw)
+    @staticmethod
+    def _name(team, top) -> str:
+        return str(int(team)) if top else "other"
 
+    def _points(self, team: str, opponent: str, home: bool) -> float:
+        teams, us, them = len(self.place), self.place.get(team), self.place.get(opponent)
+        attack = 0.0 if us is None else self.solution[2 + us]
+        defence = 0.0 if them is None else self.solution[2 + teams + them]
+        return float(self.solution[0] + (self.solution[1] if home else 0.0) + attack + defence)
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_model_data(
-    first_feature_season: int,
-    target_season: int,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Load one extra season so Week 1 can use prior-season history."""
-
-    seasons = list(range(first_feature_season - 1, target_season + 1))
-
-    raw_schedule = _load_cfb_schedule(seasons)
-    schedule = normalize_schedule(raw_schedule)
-
-    raw_pbp = _load_cfb_pbp(seasons)
-    pbp = normalize_pbp_for_stats(raw_pbp, schedule)
-
-    return pbp, schedule
-
-
-# =============================================================================
-# Feature engineering using stat_processing.py
-# =============================================================================
-
-
-@dataclass
-class FeatureContext:
-    pbp: pd.DataFrame
-    pbp_by_game: pd.DataFrame
-    team_game_ids: dict[int, list[int]]
-    offense_cache: dict[tuple[int, int, int, int], dict[str, float]]
-    defense_cache: dict[tuple[int, int, int, int], dict[str, float]]
-
-
-def make_feature_context(pbp: pd.DataFrame) -> FeatureContext:
-    game_teams = (
-        pbp[["game_id", "homeTeamId", "awayTeamId"]]
-        .dropna()
-        .drop_duplicates("game_id")
-        .copy()
-    )
-    game_teams[["game_id", "homeTeamId", "awayTeamId"]] = game_teams[
-        ["game_id", "homeTeamId", "awayTeamId"]
-    ].astype(int)
-
-    team_game_ids: dict[int, list[int]] = {}
-    for row in game_teams.itertuples(index=False):
-        team_game_ids.setdefault(int(row.homeTeamId), []).append(int(row.game_id))
-        team_game_ids.setdefault(int(row.awayTeamId), []).append(int(row.game_id))
-
-    return FeatureContext(
-        pbp=pbp,
-        pbp_by_game=pbp.set_index("game_id", drop=False).sort_index(),
-        team_game_ids=team_game_ids,
-        offense_cache={},
-        defense_cache={},
-    )
-
-
-def team_pbp_slice(context: FeatureContext, team_id: int) -> pd.DataFrame:
-    game_ids = context.team_game_ids.get(int(team_id), [])
-    if not game_ids:
-        return context.pbp.iloc[0:0].copy()
-
-    present = [gid for gid in game_ids if gid in context.pbp_by_game.index]
-    if not present:
-        return context.pbp.iloc[0:0].copy()
-
-    # .loc against the game_id index avoids scanning the entire multi-season
-    # play-by-play frame for every historical training row.
-    return context.pbp_by_game.loc[present].copy().reset_index(drop=True)
-
-
-def get_team_offense(
-    context: FeatureContext,
-    team_id: int,
-    season: int,
-    week: int,
-    lookback_games: int,
-) -> dict[str, float]:
-    key = (int(team_id), int(season), int(week), int(lookback_games))
-    if key not in context.offense_cache:
-        context.offense_cache[key] = stat_processing.get_offensive_team_stats_past_n_games(
-            team=int(team_id),
-            n=lookback_games,
-            pbp_data=team_pbp_slice(context, int(team_id)),
-            before_season=int(season),
-            before_week=int(week),
-        )
-    return context.offense_cache[key]
-
-
-def get_team_defense(
-    context: FeatureContext,
-    team_id: int,
-    season: int,
-    week: int,
-    lookback_games: int,
-) -> dict[str, float]:
-    key = (int(team_id), int(season), int(week), int(lookback_games))
-    if key not in context.defense_cache:
-        context.defense_cache[key] = stat_processing.get_defensive_team_stats_past_n_games(
-            team=int(team_id),
-            n=lookback_games,
-            pbp_data=team_pbp_slice(context, int(team_id)),
-            before_season=int(season),
-            before_week=int(week),
-        )
-    return context.defense_cache[key]
+    def matchup(self, home_team, away_team, neutral=False, home_top=True, away_top=True) -> tuple[float, float]:
+        """Expected points entering the target week. ``top``: whether each team is in the top division."""
+        home, away = self._name(home_team, home_top), self._name(away_team, away_top)
+        return self._points(home, away, not neutral), self._points(away, home, False)
 
 
 def build_feature_row(
@@ -729,8 +663,9 @@ def build_feature_row(
     season: int,
     week: int,
     lookback_games: int,
+    expected: tuple[float, float],
 ) -> dict[str, float]:
-    """Build exactly the X row requested by the model."""
+    """Build exactly the X row requested by the model. ``expected``: the ratings' points for and against."""
 
     offense = get_team_offense(
         context,
@@ -751,6 +686,7 @@ def build_feature_row(
         "is_home": float(bool(is_home)),
         **offense,
         **defense,
+        **dict(zip(RATING_COLUMNS, expected)),
     }
 
     return {column: float(row[column]) for column in FEATURE_COLUMNS}
@@ -766,6 +702,14 @@ def is_sec_game(row: pd.Series) -> bool:
     return int(row["home_id"]) in SEC_TEAM_IDS or int(row["away_id"]) in SEC_TEAM_IDS
 
 
+def is_predicted_game(row: pd.Series) -> bool:
+    """Every SEC game, and every top-division bowl and playoff game whose teams are known. The model learns from everyone's games."""
+    names = {str(row["home_team"]).upper(), str(row["away_team"]).upper()}
+    if min(row["home_id"], row["away_id"]) <= 0 or names & {"TBD", "TBA"}:
+        return False
+    return is_sec_game(row) or bool(row.get("bowl", False))
+
+
 def games_before_target(
     schedule: pd.DataFrame,
     target_season: int,
@@ -778,19 +722,21 @@ def games_before_target(
 
 
 def build_historical_training_rows(
+    data: CollegeData,
     first_training_season: int,
     target_season: int,
     target_week: int,
     lookback_games: int,
-    progress_callback=None,
-    exclude_game_ids: set[int] | None = None,
 ) -> pd.DataFrame:
-    """Create two leakage-safe score rows per historical SEC-related game."""
+    """Create two leakage-safe score rows per past game with a top-division team.
 
-    pbp, schedule = load_model_data(first_training_season, target_season)
-    context = make_feature_context(pbp)
+    ``tested`` marks the games whose errors count: between two top-division teams, or with an SEC team.
+    ``shown`` marks those the app predicts, on which its accuracy is reported.
+    """
 
-    eligible = games_before_target(schedule, target_season, target_week)
+    context = data.context
+    ratings = Ratings(data.schedule, target_season, target_week)
+    eligible = games_before_target(data.schedule, target_season, target_week)
 
     diagnostic_counts = {
         "schedule_rows_before_target": int(len(eligible)),
@@ -809,50 +755,35 @@ def build_historical_training_rows(
     ].copy()
     diagnostic_counts["completed_scored_rows"] = int(len(eligible))
 
-    # Train in the same domain that the dashboard predicts: games involving a
-    # current SEC program. Both teams receive a row, so non-SEC opponents are
-    # represented in X/y as well.
-    eligible = eligible[eligible.apply(is_sec_game, axis=1)]
-    diagnostic_counts["sec_related_rows"] = int(len(eligible))
+    # Games against lower-division teams stay in: without them, SEC games were predicted worse.
+    eligible = eligible[eligible["home_fbs"] | eligible["away_fbs"]]
+    diagnostic_counts["top_division_rows"] = int(len(eligible))
+    eligible["shown"] = [is_predicted_game(row) for _, row in eligible.iterrows()]
+    eligible["tested"] = eligible["shown"] | (eligible["home_fbs"] & eligible["away_fbs"])
 
-    pbp_game_ids = set(
-        pd.to_numeric(pbp["game_id"], errors="coerce").dropna().astype(int)
-    )
-    eligible = eligible[eligible["game_id"].isin(pbp_game_ids)]
+    eligible = eligible[eligible["game_id"].isin(data.pbp_game_ids)]
     diagnostic_counts["schedule_pbp_matched_rows"] = int(len(eligible))
 
     eligible = eligible.sort_values(["season", "week", "start_date", "game_id"])
 
-    if exclude_game_ids:
-        eligible = eligible[~eligible["game_id"].isin(exclude_game_ids)].copy()
-
     rows: list[dict] = []
 
-    total_games = len(eligible)
-
-    if progress_callback is not None:
-        progress_callback(
-            5,
-            f"Historical features: {total_games:,} eligible games found.",
-        )
-
-    for game_number, game in enumerate(
-        eligible.itertuples(index=False),
-        start=1,
-    ):
+    for game in eligible.itertuples(index=False):
         home_id = int(game.home_id)
         away_id = int(game.away_id)
         season = int(game.season)
         week = int(game.week)
+        expected = ratings.before.get(int(game.game_id), (np.nan, np.nan))
 
         home_features = build_feature_row(
             context,
             offense_team=home_id,
             defense_team=away_id,
-            is_home=True,
+            is_home=not game.neutral_site,
             season=season,
             week=week,
             lookback_games=lookback_games,
+            expected=expected,
         )
         away_features = build_feature_row(
             context,
@@ -862,12 +793,16 @@ def build_historical_training_rows(
             season=season,
             week=week,
             lookback_games=lookback_games,
+            expected=expected[::-1],
         )
 
         # Rows with absolutely no historical signal usually mean the team has
-        # no prior-season/current-season PBP in the loaded window.
-        home_signal = sum(abs(home_features[c]) for c in FEATURE_COLUMNS if c != "is_home")
-        away_signal = sum(abs(away_features[c]) for c in FEATURE_COLUMNS if c != "is_home")
+        # no prior-season/current-season PBP in the loaded window. The first weeks
+        # of all have no ratings either.
+        plays = [c for c in FEATURE_COLUMNS if c not in ("is_home", *RATING_COLUMNS)]
+        rated = not np.isnan(expected).any()
+        home_signal = rated and sum(abs(home_features[c]) for c in plays)
+        away_signal = rated and sum(abs(away_features[c]) for c in plays)
 
         if home_signal > 0:
             rows.append(
@@ -876,11 +811,15 @@ def build_historical_training_rows(
                     "season": season,
                     "week": week,
                     "start_date": game.start_date,
+                    # At a neutral site both teams count as playing away: is_home is 0 for both.
+                    "home_side": True,
                     "team_id": home_id,
                     "opponent_id": away_id,
                     "team_name": game.home_team,
                     "opponent_name": game.away_team,
                     "actual_points": float(game.home_score),
+                    "tested": game.tested,
+                    "shown": game.shown,
                     **home_features,
                 }
             )
@@ -892,214 +831,33 @@ def build_historical_training_rows(
                     "season": season,
                     "week": week,
                     "start_date": game.start_date,
+                    "home_side": False,
                     "team_id": away_id,
                     "opponent_id": home_id,
                     "team_name": game.away_team,
                     "opponent_name": game.home_team,
                     "actual_points": float(game.away_score),
+                    "tested": game.tested,
+                    "shown": game.shown,
                     **away_features,
                 }
-            )
-
-        if progress_callback is not None and total_games > 0:
-            percent = 5 + int(95 * game_number / total_games)
-            progress_callback(
-                min(percent, 100),
-                (
-                    f"Historical features: {game_number:,}/{total_games:,} games "
-                    f"processed • {len(rows):,} scoring rows kept"
-                ),
             )
 
     if not rows:
         # Give enough information to identify whether the schedule filter,
         # SEC filter, PBP join, or feature builder is responsible.
-        diagnostic_counts["pbp_rows"] = int(len(pbp))
-        diagnostic_counts["pbp_unique_games"] = int(
-            pd.to_numeric(pbp["game_id"], errors="coerce").dropna().nunique()
-        )
+        diagnostic_counts["pbp_unique_games"] = len(data.pbp_game_ids)
         diagnostic_counts["eligible_games_entering_feature_loop"] = int(len(eligible))
 
-        sample_feature_diagnostics = []
-        for game in eligible.head(3).itertuples(index=False):
-            home_features = build_feature_row(
-                context,
-                offense_team=int(game.home_id),
-                defense_team=int(game.away_id),
-                is_home=True,
-                season=int(game.season),
-                week=int(game.week),
-                lookback_games=lookback_games,
-            )
-            away_features = build_feature_row(
-                context,
-                offense_team=int(game.away_id),
-                defense_team=int(game.home_id),
-                is_home=False,
-                season=int(game.season),
-                week=int(game.week),
-                lookback_games=lookback_games,
-            )
-            home_signal = sum(
-                abs(home_features[c]) for c in FEATURE_COLUMNS if c != "is_home"
-            )
-            away_signal = sum(
-                abs(away_features[c]) for c in FEATURE_COLUMNS if c != "is_home"
-            )
-            home_debug = stat_processing.debug_team_history(
-                team=int(game.home_id),
-                n=lookback_games,
-                pbp_data=team_pbp_slice(context, int(game.home_id)),
-                before_season=int(game.season),
-                before_week=int(game.week),
-            )
-            away_debug = stat_processing.debug_team_history(
-                team=int(game.away_id),
-                n=lookback_games,
-                pbp_data=team_pbp_slice(context, int(game.away_id)),
-                before_season=int(game.season),
-                before_week=int(game.week),
-            )
-
-            sample_feature_diagnostics.append(
-                f"game={int(game.game_id)} "
-                f"{game.away_team}@{game.home_team}: "
-                f"away_signal={away_signal:.4f}, home_signal={home_signal:.4f}; "
-                f"away_debug={away_debug}; home_debug={home_debug}"
-            )
-
-        details = ", ".join(
-            f"{key}={value}" for key, value in diagnostic_counts.items()
-        )
-        samples = (
-            " | samples: " + "; ".join(sample_feature_diagnostics)
-            if sample_feature_diagnostics
-            else ""
-        )
+        details = ", ".join(f"{key}={value}" for key, value in diagnostic_counts.items())
         raise ValueError(
             "No historical training rows could be created. "
             + details
-            + samples
         )
 
     return pd.DataFrame(rows).sort_values(
-        ["season", "week", "start_date", "game_id", "is_home"]
+        ["season", "week", "start_date", "game_id", "home_side"]
     ).reset_index(drop=True)
-
-
-# =============================================================================
-# Persistent incremental historical feature store
-# =============================================================================
-
-FEATURE_STORE_DIR = Path(__file__).resolve().parent / "data" / "feature_store"
-
-
-def historical_feature_store_path(
-    first_training_season: int,
-    target_season: int,
-    lookback_games: int,
-) -> Path:
-    return FEATURE_STORE_DIR / (
-        f"historical_features_{first_training_season}_{target_season}_"
-        f"lb{lookback_games}.parquet"
-    )
-
-
-def rows_before_target(
-    rows: pd.DataFrame,
-    target_season: int,
-    target_week: int,
-) -> pd.DataFrame:
-    if rows.empty:
-        return rows.copy()
-    mask = (
-        (rows["season"] < int(target_season))
-        | ((rows["season"] == int(target_season)) & (rows["week"] < int(target_week)))
-    )
-    return rows.loc[mask].copy().sort_values(
-        ["season", "week", "start_date", "game_id", "is_home"]
-    ).reset_index(drop=True)
-
-
-def load_incremental_historical_features(
-    first_training_season: int,
-    target_season: int,
-    target_week: int,
-    lookback_games: int,
-    progress_callback=None,
-    rebuild: bool = False,
-) -> tuple[pd.DataFrame, Path, int]:
-    """Load shared historical features from Parquet and append missing games."""
-    store_path = historical_feature_store_path(
-        int(first_training_season), int(target_season), int(lookback_games)
-    )
-    store_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if rebuild and store_path.exists():
-        store_path.unlink()
-
-    if store_path.exists():
-        cached = pd.read_parquet(store_path)
-        if not cached.empty:
-            cached["game_id"] = pd.to_numeric(cached["game_id"], errors="coerce")
-            cached = cached.dropna(subset=["game_id"]).copy()
-            cached["game_id"] = cached["game_id"].astype(int)
-        if progress_callback is not None:
-            progress_callback(10, f"Historical features: loaded {len(cached):,} persisted rows from Parquet.")
-    else:
-        cached = pd.DataFrame()
-
-    cached_game_ids = (
-        set(cached["game_id"].astype(int).unique())
-        if not cached.empty and "game_id" in cached.columns
-        else set()
-    )
-
-    pbp, schedule = load_model_data(int(first_training_season), int(target_season))
-    needed = games_before_target(schedule, int(target_season), int(target_week))
-    score_completed = needed["home_score"].notna() & needed["away_score"].notna()
-    completed_mask = needed["completed"].fillna(False).astype(bool) | score_completed
-    needed = needed[
-        completed_mask
-        & (needed["season"] >= int(first_training_season))
-        & score_completed
-    ].copy()
-    needed = needed[needed.apply(is_sec_game, axis=1)]
-    pbp_game_ids = set(pd.to_numeric(pbp["game_id"], errors="coerce").dropna().astype(int))
-    needed = needed[needed["game_id"].isin(pbp_game_ids)]
-    needed_ids = set(pd.to_numeric(needed["game_id"], errors="coerce").dropna().astype(int))
-    missing_ids = needed_ids - cached_game_ids
-
-    appended_rows = 0
-    if missing_ids:
-        if progress_callback is not None:
-            progress_callback(15, f"Historical features: {len(missing_ids):,} new games need feature generation.")
-        new_rows = build_historical_training_rows(
-            first_training_season=int(first_training_season),
-            target_season=int(target_season),
-            target_week=int(target_week),
-            lookback_games=int(lookback_games),
-            progress_callback=progress_callback,
-            exclude_game_ids=cached_game_ids,
-        )
-        appended_rows = len(new_rows)
-        persisted = new_rows.copy() if cached.empty else pd.concat([cached, new_rows], ignore_index=True)
-        persisted = persisted.drop_duplicates(
-            subset=["game_id", "team_id", "is_home"], keep="last"
-        ).sort_values(
-            ["season", "week", "start_date", "game_id", "is_home"]
-        ).reset_index(drop=True)
-        temp_path = store_path.with_suffix(".tmp.parquet")
-        persisted.to_parquet(temp_path, index=False)
-        temp_path.replace(store_path)
-        cached = persisted
-    elif progress_callback is not None:
-        progress_callback(100, "Historical features: Parquet store is already current.")
-
-    training_rows = rows_before_target(cached, int(target_season), int(target_week))
-    if training_rows.empty:
-        raise ValueError("No historical training rows are available in the feature store.")
-    return training_rows, store_path, appended_rows
 
 
 # =============================================================================
@@ -1110,149 +868,71 @@ def load_incremental_historical_features(
 @dataclass
 class ModelBundle:
     model: RandomForestRegressor
+    # Every tested team score, with the forest's prediction and the plain average before that week.
     validation_results: pd.DataFrame
     paired_residuals: pd.DataFrame
     all_residuals: np.ndarray
     mae: float
     rmse: float
     r2: float
-    train_rows: int
-    validation_rows: int
 
 
-def train_and_validate_model(
-    training_rows: pd.DataFrame,
-    progress_callback=None,
-) -> ModelBundle:
-    """Chronological game-level split, validation, then refit on all history."""
+def grow_forest(x, y) -> RandomForestRegressor:
+    forest = RandomForestRegressor(
+        TREES, min_samples_leaf=MIN_LEAF, max_features=MAX_FEATURES, random_state=RANDOM_SEED, n_jobs=THREADS
+    ).fit(x, y)
+    # Threads add up the trees in any order, which changes the last digits from run to run.
+    forest.n_jobs = 1
+    return forest
 
-    def update_progress(value: int, message: str) -> None:
-        if progress_callback is not None:
-            progress_callback(value, message)
 
-    update_progress(5, "Preparing chronological train/validation split...")
+def train_and_validate_model(training_rows: pd.DataFrame, known: dict | None = None, progress=None) -> ModelBundle:
+    """Fit on all history, and again before every past week to see how far off it would have been.
 
-    unique_games = (
-        training_rows[["game_id", "season", "week", "start_date"]]
-        .drop_duplicates("game_id")
-        .sort_values(["season", "week", "start_date", "game_id"])
-    )
-
-    if len(unique_games) < 40:
+    ``training_rows`` are in date order. Accuracy is over the games the app predicts, errors over all
+    tested ones. held_out.predict() explains ``known`` and ``progress``.
+    """
+    games = training_rows["game_id"].nunique()
+    if games < EARLIER_GAMES + 20:
         raise ValueError(
-            f"Only {len(unique_games)} historical games are available; "
-            "increase the training window before fitting the model."
+            f"Only {games} historical games are available; choose an earlier first season."
         )
+    x = training_rows[FEATURE_COLUMNS].astype(float)
+    y = training_rows["actual_points"].to_numpy(float)
+    model = grow_forest(x, y)
 
-    n_validation_games = max(20, int(round(len(unique_games) * VALIDATION_FRACTION)))
-    n_validation_games = min(n_validation_games, len(unique_games) - 20)
+    order = (training_rows["season"] * 100 + training_rows["week"]).to_numpy()
+    test = training_rows["tested"].to_numpy(bool)
+    picked, weeks, average = [], [], []
+    for week in np.unique(order):
+        past, now = order < week, np.flatnonzero((order == week) & test)
+        if len(now) and training_rows.loc[past, "game_id"].nunique() >= EARLIER_GAMES:
+            picked.append(now)
+            average.append(np.full(len(now), y[past].mean()))
+            weeks.append((x.to_numpy()[past], y[past], x.to_numpy()[now]))
+    predicted = np.concatenate(held_out.predict(
+        weeks, (TREES, MIN_LEAF, MAX_FEATURES, RANDOM_SEED), grow_forest, {} if known is None else known, progress
+    ))
 
-    validation_game_ids = set(unique_games.tail(n_validation_games)["game_id"])
+    tested = training_rows.iloc[np.concatenate(picked)][[
+        "game_id", "season", "week", "team_id", "opponent_id", "team_name", "opponent_name", "home_side", "shown", "actual_points",
+    ]].reset_index(drop=True)
+    tested["predicted_points"] = predicted
+    tested["average_points"] = np.concatenate(average)
+    tested["residual"] = tested["actual_points"] - predicted
 
-    train_mask = ~training_rows["game_id"].isin(validation_game_ids)
-    validation_mask = training_rows["game_id"].isin(validation_game_ids)
-
-    train = training_rows[train_mask].copy()
-    validation = training_rows[validation_mask].copy()
-
-    X_train = train[FEATURE_COLUMNS].astype(float)
-    y_train = train["actual_points"].astype(float)
-    X_validation = validation[FEATURE_COLUMNS].astype(float)
-    y_validation = validation["actual_points"].astype(float)
-
-    update_progress(
-        20,
-        f"Training validation Random Forest on {len(train):,} scoring rows...",
-    )
-
-    validation_model = RandomForestRegressor(
-        n_estimators=500,
-        min_samples_leaf=4,
-        max_features=0.80,
-        random_state=RANDOM_SEED,
-        n_jobs=-1,
-    )
-    validation_model.fit(X_train, y_train)
-
-    update_progress(
-        55,
-        f"Validating on {len(validation):,} held-out scoring rows...",
-    )
-    validation_predictions = validation_model.predict(X_validation)
-
-    validation_results = validation[
-        [
-            "game_id",
-            "season",
-            "week",
-            "team_id",
-            "opponent_id",
-            "team_name",
-            "opponent_name",
-            "is_home",
-            "actual_points",
-        ]
-    ].copy()
-    validation_results["predicted_points"] = validation_predictions
-    validation_results["residual"] = (
-        validation_results["actual_points"] - validation_results["predicted_points"]
-    )
-
-    mae = float(mean_absolute_error(y_validation, validation_predictions))
-    rmse = float(np.sqrt(mean_squared_error(y_validation, validation_predictions)))
-    r2 = float(r2_score(y_validation, validation_predictions))
-
-    update_progress(
-        70,
-        f"Validation complete • MAE {mae:.2f} pts • RMSE {rmse:.2f} pts",
-    )
-
-    # Pair the home and away residual from the SAME held-out historical game.
-    paired = validation_results.pivot_table(
-        index="game_id",
-        columns="is_home",
-        values="residual",
-        aggfunc="first",
-    )
-    paired = paired.rename(columns={0.0: "away_residual", 1.0: "home_residual"})
-
-    if "home_residual" in paired.columns and "away_residual" in paired.columns:
-        paired = paired[["home_residual", "away_residual"]].dropna().reset_index()
-    else:
-        paired = pd.DataFrame(columns=["game_id", "home_residual", "away_residual"])
-
-    update_progress(78, "Building held-out residual distributions...")
-
-    # Refit the production model on EVERY historical row after validation.
-    update_progress(
-        82,
-        f"Training final production model on all {len(training_rows):,} scoring rows...",
-    )
-
-    final_model = RandomForestRegressor(
-        n_estimators=700,
-        min_samples_leaf=4,
-        max_features=0.80,
-        random_state=RANDOM_SEED,
-        n_jobs=-1,
-    )
-    final_model.fit(
-        training_rows[FEATURE_COLUMNS].astype(float),
-        training_rows["actual_points"].astype(float),
-    )
-
-    update_progress(100, "Model training and validation complete.")
-
+    # Both teams' errors in the same game belong together.
+    paired = tested.pivot(index="game_id", columns="home_side", values="residual").rename(
+        columns={False: "away_residual", True: "home_residual"}
+    )[["home_residual", "away_residual"]].dropna().reset_index()
+    shown = tested[tested["shown"]]
+    actual, predicted = shown["actual_points"], shown["predicted_points"]
     return ModelBundle(
-        model=final_model,
-        validation_results=validation_results,
-        paired_residuals=paired,
-        all_residuals=validation_results["residual"].to_numpy(dtype=float),
-        mae=mae,
-        rmse=rmse,
-        r2=r2,
-        train_rows=len(train),
-        validation_rows=len(validation),
+        model=model, validation_results=tested, paired_residuals=paired,
+        all_residuals=tested["residual"].to_numpy(dtype=float),
+        mae=float(mean_absolute_error(actual, predicted)),
+        rmse=float(np.sqrt(mean_squared_error(actual, predicted))),
+        r2=float(r2_score(actual, predicted)),
     )
 
 
@@ -1286,32 +966,34 @@ def get_sec_week_games(schedule: pd.DataFrame, season: int, week: int) -> pd.Dat
     games = schedule[(schedule["season"] == season) & (schedule["week"] == week)].copy()
     if games.empty:
         return games
-    mask = games.apply(is_sec_game, axis=1)
+    mask = games.apply(is_predicted_game, axis=1)
     return games[mask].sort_values(["start_date", "game_id"]).reset_index(drop=True)
 
 
 def add_current_predictions(
     games: pd.DataFrame,
-    pbp: pd.DataFrame,
+    context: FeatureContext,
+    ratings: Ratings,
     model: RandomForestRegressor,
     season: int,
     week: int,
     lookback_games: int,
 ) -> pd.DataFrame:
     """Build matchup features, then score every team in one model.predict call."""
-    context = make_feature_context(pbp)
     pending = []
     feature_rows = []
 
     for game in games.itertuples(index=False):
+        expected = ratings.matchup(game.home_id, game.away_id, game.neutral_site, game.home_fbs, game.away_fbs)
         home_features = build_feature_row(
             context,
             offense_team=int(game.home_id),
             defense_team=int(game.away_id),
-            is_home=True,
+            is_home=not game.neutral_site,
             season=season,
             week=week,
             lookback_games=lookback_games,
+            expected=expected,
         )
         away_features = build_feature_row(
             context,
@@ -1321,6 +1003,7 @@ def add_current_predictions(
             season=season,
             week=week,
             lookback_games=lookback_games,
+            expected=expected[::-1],
         )
 
         pending.append((game._asdict(), home_features, away_features))
@@ -1347,270 +1030,3 @@ def add_current_predictions(
         )
 
     return pd.DataFrame(output_rows)
-
-
-# =============================================================================
-# Empirical-residual Monte Carlo (PyTorch/ROCm accelerated when available)
-# =============================================================================
-
-
-def _torch_residuals(bundle: ModelBundle):
-    """Cache tiny validation-residual tensors on the active accelerator."""
-    if not GPU_ACCELERATION_AVAILABLE:
-        return None, None
-
-    device_key = str(TORCH_DEVICE)
-    cached_key = getattr(bundle, "_torch_residual_device", None)
-    paired = getattr(bundle, "_torch_paired_residuals", None)
-    all_residuals = getattr(bundle, "_torch_all_residuals", None)
-
-    if cached_key == device_key and paired is not None and all_residuals is not None:
-        return paired, all_residuals
-
-    if len(bundle.paired_residuals):
-        paired_np = bundle.paired_residuals[
-            ["home_residual", "away_residual"]
-        ].to_numpy(dtype=np.float32, copy=True)
-    else:
-        paired_np = np.empty((0, 2), dtype=np.float32)
-
-    all_np = np.asarray(bundle.all_residuals, dtype=np.float32)
-
-    paired = torch.as_tensor(paired_np, device=TORCH_DEVICE)
-    all_residuals = torch.as_tensor(all_np, device=TORCH_DEVICE)
-
-    bundle._torch_residual_device = device_key
-    bundle._torch_paired_residuals = paired
-    bundle._torch_all_residuals = all_residuals
-    return paired, all_residuals
-
-
-def simulate_game_from_residuals(
-    expected_home: float,
-    expected_away: float,
-    bundle: ModelBundle,
-    n: int = MONTE_CARLO_SIMS,
-    seed: int = RANDOM_SEED,
-):
-    """Simulate one game; returns GPU tensors on ROCm and NumPy arrays on CPU."""
-    if n <= 0:
-        raise ValueError("n must be positive")
-
-    if GPU_ACCELERATION_AVAILABLE:
-        paired, all_residuals = _torch_residuals(bundle)
-        generator = torch.Generator(device=TORCH_DEVICE)
-        generator.manual_seed(int(seed))
-
-        if paired.shape[0] >= 20:
-            sampled_indices = torch.randint(
-                0, paired.shape[0], (int(n),),
-                generator=generator, device=TORCH_DEVICE,
-            )
-            sampled = paired[sampled_indices]
-            home_error = sampled[:, 0]
-            away_error = sampled[:, 1]
-        else:
-            if all_residuals.numel() == 0:
-                raise ValueError("No validation residuals are available for simulation.")
-            home_idx = torch.randint(
-                0, all_residuals.numel(), (int(n),),
-                generator=generator, device=TORCH_DEVICE,
-            )
-            away_idx = torch.randint(
-                0, all_residuals.numel(), (int(n),),
-                generator=generator, device=TORCH_DEVICE,
-            )
-            home_error = all_residuals[home_idx]
-            away_error = all_residuals[away_idx]
-
-        home_scores = torch.round(float(expected_home) + home_error).clamp_min_(0).to(torch.int32)
-        away_scores = torch.round(float(expected_away) + away_error).clamp_min_(0).to(torch.int32)
-        return home_scores, away_scores
-
-    # CPU fallback preserves the original NumPy implementation.
-    rng = np.random.default_rng(seed)
-    if len(bundle.paired_residuals) >= 20:
-        sampled_indices = rng.integers(0, len(bundle.paired_residuals), size=n)
-        sampled = bundle.paired_residuals.iloc[sampled_indices]
-        home_error = sampled["home_residual"].to_numpy(dtype=float)
-        away_error = sampled["away_residual"].to_numpy(dtype=float)
-    else:
-        if len(bundle.all_residuals) == 0:
-            raise ValueError("No validation residuals are available for simulation.")
-        home_error = rng.choice(bundle.all_residuals, size=n, replace=True)
-        away_error = rng.choice(bundle.all_residuals, size=n, replace=True)
-
-    home_scores = np.clip(np.rint(expected_home + home_error), 0, None).astype(int)
-    away_scores = np.clip(np.rint(expected_away + away_error), 0, None).astype(int)
-    return home_scores, away_scores
-
-
-def simulate_games_from_residuals(
-    expected_home,
-    expected_away,
-    bundle: ModelBundle,
-    n: int = MONTE_CARLO_SIMS,
-    seed: int = RANDOM_SEED,
-):
-    """Batch-simulate many games at once. Shape is (games, simulations)."""
-    home_expected_np = np.asarray(expected_home, dtype=np.float32).reshape(-1)
-    away_expected_np = np.asarray(expected_away, dtype=np.float32).reshape(-1)
-    if home_expected_np.shape != away_expected_np.shape:
-        raise ValueError("expected_home and expected_away must have matching shapes")
-    if n <= 0:
-        raise ValueError("n must be positive")
-
-    game_count = int(home_expected_np.size)
-    if game_count == 0:
-        if GPU_ACCELERATION_AVAILABLE:
-            empty = torch.empty((0, int(n)), dtype=torch.int32, device=TORCH_DEVICE)
-            return empty, empty.clone()
-        empty = np.empty((0, int(n)), dtype=int)
-        return empty, empty.copy()
-
-    if GPU_ACCELERATION_AVAILABLE:
-        paired, all_residuals = _torch_residuals(bundle)
-        generator = torch.Generator(device=TORCH_DEVICE)
-        generator.manual_seed(int(seed))
-        shape = (game_count, int(n))
-
-        if paired.shape[0] >= 20:
-            sampled_indices = torch.randint(
-                0, paired.shape[0], shape,
-                generator=generator, device=TORCH_DEVICE,
-            )
-            sampled = paired[sampled_indices]
-            home_error = sampled[..., 0]
-            away_error = sampled[..., 1]
-        else:
-            if all_residuals.numel() == 0:
-                raise ValueError("No validation residuals are available for simulation.")
-            home_idx = torch.randint(
-                0, all_residuals.numel(), shape,
-                generator=generator, device=TORCH_DEVICE,
-            )
-            away_idx = torch.randint(
-                0, all_residuals.numel(), shape,
-                generator=generator, device=TORCH_DEVICE,
-            )
-            home_error = all_residuals[home_idx]
-            away_error = all_residuals[away_idx]
-
-        home_expected_t = torch.as_tensor(home_expected_np, device=TORCH_DEVICE).unsqueeze(1)
-        away_expected_t = torch.as_tensor(away_expected_np, device=TORCH_DEVICE).unsqueeze(1)
-        home_scores = torch.round(home_expected_t + home_error).clamp_min_(0).to(torch.int32)
-        away_scores = torch.round(away_expected_t + away_error).clamp_min_(0).to(torch.int32)
-        return home_scores, away_scores
-
-    rng = np.random.default_rng(seed)
-    shape = (game_count, int(n))
-    if len(bundle.paired_residuals) >= 20:
-        paired_np = bundle.paired_residuals[["home_residual", "away_residual"]].to_numpy(dtype=float)
-        idx = rng.integers(0, len(paired_np), size=shape)
-        sampled = paired_np[idx]
-        home_error = sampled[..., 0]
-        away_error = sampled[..., 1]
-    else:
-        if len(bundle.all_residuals) == 0:
-            raise ValueError("No validation residuals are available for simulation.")
-        home_error = rng.choice(bundle.all_residuals, size=shape, replace=True)
-        away_error = rng.choice(bundle.all_residuals, size=shape, replace=True)
-
-    home_scores = np.clip(np.rint(home_expected_np[:, None] + home_error), 0, None).astype(int)
-    away_scores = np.clip(np.rint(away_expected_np[:, None] + away_error), 0, None).astype(int)
-    return home_scores, away_scores
-
-
-def _is_torch_tensor(value) -> bool:
-    return torch is not None and isinstance(value, torch.Tensor)
-
-
-def game_probabilities(home, away) -> tuple[float, float, float]:
-    if _is_torch_tensor(home):
-        home_win = (home > away).float().mean().item()
-        away_win = (away > home).float().mean().item()
-        tie = (home == away).float().mean().item()
-        return float(home_win), float(away_win), float(tie)
-
-    home = np.asarray(home)
-    away = np.asarray(away)
-    return (
-        float(np.mean(home > away)),
-        float(np.mean(away > home)),
-        float(np.mean(home == away)),
-    )
-
-
-def game_probabilities_batch(home, away):
-    """Return one home/away/tie probability per row of batched simulations."""
-    if _is_torch_tensor(home):
-        dims = 1 if home.ndim > 1 else 0
-        home_win = (home > away).float().mean(dim=dims)
-        away_win = (away > home).float().mean(dim=dims)
-        tie = (home == away).float().mean(dim=dims)
-        return (
-            home_win.detach().cpu().numpy(),
-            away_win.detach().cpu().numpy(),
-            tie.detach().cpu().numpy(),
-        )
-
-    home = np.asarray(home)
-    away = np.asarray(away)
-    axis = 1 if home.ndim > 1 else 0
-    return (
-        np.mean(home > away, axis=axis),
-        np.mean(away > home, axis=axis),
-        np.mean(home == away, axis=axis),
-    )
-
-
-def score_distribution(scores) -> pd.DataFrame:
-    if _is_torch_tensor(scores):
-        flat = scores.reshape(-1).to(torch.int64)
-        counts = torch.bincount(flat)
-        present = counts > 0
-        values = torch.arange(counts.numel(), device=scores.device)[present]
-        probabilities = counts[present].float() / flat.numel()
-        return pd.DataFrame(
-            {
-                "Score": values.detach().cpu().numpy(),
-                "Probability": probabilities.detach().cpu().numpy(),
-            }
-        )
-
-    values, counts = np.unique(np.asarray(scores), return_counts=True)
-    probabilities = counts / len(scores)
-    return pd.DataFrame({"Score": values, "Probability": probabilities})
-
-
-def likely_final_scores(home, away, top_n: int = 12) -> pd.DataFrame:
-    if _is_torch_tensor(home):
-        home_flat = home.reshape(-1).to(torch.int64)
-        away_flat = away.reshape(-1).to(torch.int64)
-        max_score = int(torch.maximum(home_flat.max(), away_flat.max()).item()) + 1
-        encoded = away_flat * max_score + home_flat
-        values, counts = torch.unique(encoded, return_counts=True)
-        probabilities = counts.float() / encoded.numel()
-        k = min(int(top_n), int(probabilities.numel()))
-        top_probability, top_indices = torch.topk(probabilities, k=k)
-        selected = values[top_indices]
-        return pd.DataFrame(
-            {
-                "Away": (selected // max_score).detach().cpu().numpy(),
-                "Home": (selected % max_score).detach().cpu().numpy(),
-                "Probability": top_probability.detach().cpu().numpy(),
-            }
-        )
-
-    outcomes = pd.DataFrame({"Away": np.asarray(away), "Home": np.asarray(home)})
-    result = outcomes.value_counts().rename("Count").reset_index().head(top_n)
-    result["Probability"] = result["Count"] / len(outcomes)
-    return result.drop(columns="Count")
-
-
-def score_percentile(scores, percentile: float) -> float:
-    """Tensor-aware percentile helper used by Streamlit views."""
-    if _is_torch_tensor(scores):
-        q = float(percentile) / 100.0
-        return float(torch.quantile(scores.float(), q).item())
-    return float(np.percentile(np.asarray(scores), percentile))

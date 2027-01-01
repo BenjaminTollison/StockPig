@@ -1,0 +1,13 @@
+<resources>
+    <color name="paper_light">#FFFFFF</color>
+    <color name="paper_dark">#131313</color>
+    <color name="logo_green">#283322</color>
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper_light</item>
+        <item name="android:statusBarColor">@color/paper_light</item>
+        <item name="android:navigationBarColor">@color/paper_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <!-- Before Android 12 the first frame can't know the person's choice, so there is none. -->
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>

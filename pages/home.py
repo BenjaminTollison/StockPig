@@ -1,11 +1,15 @@
 import streamlit as st
-st.image(
-    "assets/StockPig-logo.png",
-    width=150,
-)
-st.title("StockPig")
-st.subheader("Stock is a reference to Stockfish the chess bot")
-st.subheader("Pig is a reference to pigskin")
+
+import paper
+
+st.set_page_config(layout="wide")
+_, middle, _ = st.columns([2, 1, 2])
+middle.image("assets/StockPig-logo.png", width=150)
+paper.start("How StockPig Works").write("How StockPig Works", (
+    "StockPig predicts football scores from play-by-play data and plans pick'em seasons with them. Its name joins "
+    "Stockfish, the chess engine, and the pigskin. This page sets out the mathematics behind the college pages; the "
+    "NFL pages explain their own model."
+))
 
 st.markdown("""
 StockPig uses college-football play-by-play data for two main jobs:
@@ -22,7 +26,7 @@ st.info(
     "but it cannot use Week 6 or later games."
 )
 
-st.header("1. Expected Points Added (EPA)")
+paper.section("Expected Points Added (EPA)")
 
 st.markdown("""
 Expected Points estimates how many points an offense is expected to score from
@@ -36,7 +40,7 @@ Positive EPA is good for the offense. Because defensive EPA is still measured
 from the offense's perspective, **lower EPA allowed is better for the defense**.
 """)
 
-st.header("2. Offensive Features")
+paper.section("Offensive Features")
 
 with st.expander("EPA / Play", expanded=True):
     st.latex(
@@ -89,7 +93,7 @@ with st.expander("Plays / Game"):
     )
     st.caption("Displayed as pace; it is not part of the offensive composite score.")
 
-st.header("3. Defensive Features")
+paper.section("Defensive Features")
 
 with st.expander("EPA Allowed / Play", expanded=True):
     st.latex(
@@ -138,7 +142,7 @@ with st.expander("Points Allowed / Game"):
     )
     st.caption("Lower is better.")
 
-st.header("4. Building a Score Prediction")
+paper.section("Building a Score Prediction")
 
 st.markdown("""
 Each team's score prediction uses **16 inputs**:
@@ -174,7 +178,7 @@ st.latex(
     r"f(\text{Team Offense},\text{Opponent Defense},\text{Home/Away})"
 )
 
-st.header("5. Random Forest Regression")
+paper.section("Random Forest Regression")
 
 st.markdown("""
 The function above is learned with a **Random Forest Regressor**. Each decision
@@ -189,7 +193,7 @@ st.markdown("""
 where $T$ is the number of trees and each tree contributes one score prediction.
 """)
 
-st.header("6. Model Validation")
+paper.section("Model Validation")
 
 mae_tab, rmse_tab, r2_tab = st.tabs(["MAE", "RMSE", "R²"])
 
@@ -211,103 +215,64 @@ with r2_tab:
     )
     st.write("Measures how much of the variation in scoring is explained by the model.")
 
-st.header("7. From Predicted Scores to Probabilities")
+paper.section("From Predicted Scores to Probabilities")
 
 st.markdown("""
 The model first produces one expected score. To represent uncertainty, StockPig
-uses the errors from chronologically held-out validation games.
+uses the errors from past games. The forest is grown again before every past
+week, from earlier games only, so each error is one it could really have made.
 """)
 
 st.latex(
     r"\text{Residual} = \text{Actual Points} - \text{Predicted Points}"
 )
 
-st.markdown("Each Monte Carlo simulation samples a historical validation residual:")
+st.markdown("Adding one held-out game's errors to the prediction gives one possible final score:")
 
 st.latex(
-    r"\text{Simulated Score} = \text{Predicted Score} + \text{Sampled Residual}"
+    r"\text{Possible Score} = \text{Predicted Score} + \text{Held-out Residual}"
 )
 
 st.markdown("""
-Repeating this thousands of times creates a score distribution for both teams.
+Doing this once for every held-out game creates a score distribution for both
+teams. Each held-out game counts equally. How many there are, and so how fine the
+probabilities can be, depends on the training settings; the pages state the number.
 """)
 
 st.latex(
     r"P(\text{Home Win}) = "
-    r"\frac{\#(\text{Home Score}>\text{Away Score})}{\text{Simulations}}"
+    r"\frac{\#(\text{Home Score}>\text{Away Score})}{\text{Held-out Games}}"
 )
 
 st.latex(
     r"P(\text{Score}=s) = "
-    r"\frac{\#(\text{Simulations with score }s)}{\text{Simulations}}"
+    r"\frac{\#(\text{Outcomes with score }s)}{\text{Held-out Games}}"
 )
 
-st.header("8. SEC Ranking Math")
+paper.section("SEC Ranking Math")
 
 st.markdown("""
-The SEC rankings do **not** use the Random Forest. Each feature is converted to
-a percentile relative to the other SEC teams.
-
-For higher-is-better statistics, the best team receives the highest percentile.
-For lower-is-better statistics, the ranking direction is reversed.
+The ranking uses the same trained Random Forest as the score predictor. It
+predicts every pairing of the 16 teams twice, once at each team's home, from
+both teams' numbers entering the week. $\\hat{s}_{ij}$ is the points team $i$ is
+predicted to score on team $j$, averaged over the two venues.
 """)
 
 st.latex(
-    r"\text{Feature Score} = 100 \times \text{SEC Percentile Rank}"
-)
-
-st.subheader("Offense Score")
-
-st.latex(
-    r"\text{Offense Score} = "
-    r"\frac{\sum_{j=1}^{6}\text{Offensive Feature Percentile}_j}{6}"
+    r"O_i = \frac{1}{15}\sum_{j \ne i} \hat{s}_{ij}, \qquad "
+    r"D_i = \frac{1}{15}\sum_{j \ne i} \hat{s}_{ji}, \qquad M_i = O_i - D_i"
 )
 
 st.markdown("""
-Included offensive quality metrics:
+The offence rank orders $O_i$ from the highest, the defence rank $D_i$ from the
+lowest, and the overall rank $M_i$ from the highest. This is a **relative
+conference ranking**, not an absolute football rating. It needs a trained model.
 
-1. EPA / play
-2. Pass EPA / play
-3. Rush EPA / play
-4. Success rate
-5. Turnover rate — lower is better
-6. Points / game
-
-Pass rate and plays/game are displayed but do not affect the composite.
+The percentiles in the "numbers behind a team" table explain a team's
+predictions; they don't set its rank.
 """)
 
-st.subheader("Defense Score")
-
-st.latex(
-    r"\text{Defense Score} = "
-    r"\frac{\sum_{j=1}^{7}\text{Defensive Feature Percentile}_j}{7}"
-)
-
-st.markdown("""
-Included defensive metrics:
-
-1. EPA allowed / play — lower is better
-2. Pass EPA allowed / play — lower is better
-3. Rush EPA allowed / play — lower is better
-4. Success rate allowed — lower is better
-5. Sack rate — higher is better
-6. Turnovers forced rate — higher is better
-7. Points allowed / game — lower is better
-""")
-
-st.subheader("Overall SEC Score")
-
-st.latex(
-    r"\text{Overall Score} = "
-    r"\frac{\text{Offense Score}+\text{Defense Score}}{2}"
-)
-
-st.markdown("""
-The 16 SEC teams are sorted by Overall Score. This is a **relative conference
-ranking**, not an absolute football rating.
-""")
-
-st.header("9. Preventing Data Leakage")
+paper.section("Preventing Data Leakage")
 
 st.markdown("""
 If the app is evaluating teams entering Week 6, only earlier information may be
@@ -326,8 +291,6 @@ Weeks 7+
 st.markdown("""
 This rule applies to both the score predictor and the SEC rankings.
 """)
-
-st.divider()
 
 st.caption(
     "StockPig's outputs are probabilistic analytical estimates. A predicted "

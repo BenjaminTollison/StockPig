@@ -1,0 +1,59 @@
+# The paper look, together with paper.py: Computer Modern, black rules, square corners.
+
+[server]
+enableStaticServing = true
+
+[client]
+# The pages are listed along the top (app.py).
+showSidebarNavigation = false
+
+[theme]
+font = "Paper, 'Latin Modern Roman', 'Times New Roman', serif"
+headingFont = "Paper, 'Latin Modern Roman', 'Times New Roman', serif"
+baseFontSize = 17
+headingFontSizes = ["2rem", "1.4rem", "1.12rem"]
+headingFontWeights = [400, 700, 700]
+baseRadius = "none"
+buttonRadius = "none"
+showWidgetBorder = true
+linkUnderline = false
+metricValueFontSize = "1.6rem"
+chartCategoricalColors = ["#257de0", "#f47230"]
+
+[[theme.fontFaces]]
+family = "Paper"
+url = "app/static/KaTeX_Main-Regular.woff2"
+weight = 400
+
+[[theme.fontFaces]]
+family = "Paper"
+url = "app/static/KaTeX_Main-Bold.woff2"
+weight = 700
+
+[[theme.fontFaces]]
+family = "Paper"
+url = "app/static/KaTeX_Main-Italic.woff2"
+weight = 400
+style = "italic"
+
+[[theme.fontFaces]]
+family = "Paper"
+url = "app/static/KaTeX_Main-BoldItalic.woff2"
+weight = 700
+style = "italic"
+
+[theme.light]
+primaryColor = "#111111"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f4f1"
+textColor = "#111111"
+borderColor = "#8a8a8a"
+linkColor = "#1a4f9c"
+
+[theme.dark]
+primaryColor = "#3f73b8"
+backgroundColor = "#131313"
+secondaryBackgroundColor = "#1e1e1e"
+textColor = "#ececec"
+borderColor = "#7a7a7a"
+linkColor = "#8db8f2"

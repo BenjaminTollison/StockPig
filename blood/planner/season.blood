@@ -1,0 +1,329 @@
+namespace planner
+
+// pickem.py: which team to pick each week.
+//
+// One team per week, each at most once, is an assignment problem: slots (weeks, or half of a
+// two-pick week) against teams.
+
+/// Plans whose log-chances differ by less than this are equally good; the rest is
+/// floating-point noise.
+const TIE_TOLERANCE: f64 = 0.000000001
+/// Floating-point noise in one total.
+const NOISE: f64 = 0.000000000001
+/// A 0% chance counts as this while comparing plans.
+const MIN_CHANCE: f64 = 0.000000001
+/// What an impossible pick costs: more than any real season adds up to.
+const NEVER: f64 = 100000.0
+
+pub struct Refused { message: str }
+
+pub struct Game {
+    week: u64
+    id: str
+    /// Positions in the request's teams; none for a team outside the league.
+    home: Option<u64>
+    away: Option<u64>
+    home_name: str
+    away_name: str
+    neutral: bool
+    expected_home: f64
+    expected_away: f64
+}
+
+/// One league team in one game.
+@derive(Copy)
+pub struct Side {
+    week: u64
+    /// Position in the request's games.
+    game: u64
+    /// Position in the request's teams.
+    team: u64
+    is_home: bool
+    chance: f64
+}
+
+pub fn Side.name(s: Side, games: Vec<Game>) -> str {
+    if s.is_home { games[s.game].home_name.clone() } else { games[s.game].away_name.clone() }
+}
+
+pub fn Side.opponent(s: Side, games: Vec<Game>) -> str {
+    if s.is_home { games[s.game].away_name.clone() } else { games[s.game].home_name.clone() }
+}
+
+/// Every league team's chances: likeliest winners first within each week, equal ones by name.
+pub fn sides(games: Vec<Game>, errors: Errors) -> Vec<Side> {
+    let out: Vec<Side> = []
+    for g in 0..games.len() {
+        let (home, away) = win_chances(scores(games[g].expected_home, errors.home), scores(games[g].expected_away, errors.away))
+        if games[g].home is .Some(t) {
+            out.push(Side { week: games[g].week, game: g, team: t, is_home: true, chance: home })
+        }
+        if games[g].away is .Some(t) {
+            out.push(Side { week: games[g].week, game: g, team: t, is_home: false, chance: away })
+        }
+    }
+    out.sort_by { x, y =>
+        if x.week != y.week {
+            x.week.cmp(y.week)
+        } else if x.chance != y.chance {
+            if x.chance > y.chance { Ordering.Less } else { Ordering.Greater }
+        } else {
+            x.name(games).cmp(y.name(games))
+        }
+    }
+    out
+}
+
+pub struct Rules {
+    double_weeks: Vec<u64>
+    /// A team can be picked only once all season.
+    once_only: bool
+}
+
+pub struct Pick {
+    week: u64
+    /// Positions in the sides, in the order the request lists the teams.
+    sides: Vec<u64>
+}
+
+/// The costs of every pick: one row per slot, one column per team.
+struct Table {
+    slots: Vec<u64>
+    teams: u64
+    cost: Vec<f64>
+    /// The game behind each cost.
+    game: Vec<u64>
+}
+
+/// The cheapest way to give every row its own column (Hungarian method, one row at a time).
+/// Needs at least as many columns as rows.
+priv fn assign(cost: Vec<f64>, rows: u64, columns: u64) -> Vec<u64> {
+    // Column 0 stands for "not placed yet"; rows and columns count from 1.
+    let row_price: Vec<f64> = Vec.filled(rows + 1, 0.0)
+    let column_price: Vec<f64> = Vec.filled(columns + 1, 0.0)
+    let row_of: Vec<u64> = Vec.filled(columns + 1, 0)
+    let came_from: Vec<u64> = Vec.filled(columns + 1, 0)
+    for row in 1..rows + 1 {
+        row_of[0] = row
+        let at: u64 = 0
+        let slack: Vec<f64> = Vec.filled(columns + 1, std.f64.INFINITY)
+        let seen: Vec<bool> = Vec.filled(columns + 1, false)
+        while row_of[at] != 0 {
+            seen[at] = true
+            let r = row_of[at]
+            let step = std.f64.INFINITY
+            let next: u64 = 0
+            for c in 1..columns + 1 {
+                if !seen[c] {
+                    let reduced = cost[(r - 1) * columns + c - 1] - row_price[r] - column_price[c]
+                    if reduced < slack[c] {
+                        slack[c] = reduced
+                        came_from[c] = at
+                    }
+                    if slack[c] < step {
+                        step = slack[c]
+                        next = c
+                    }
+                }
+            }
+            for c in 0..columns + 1 {
+                if seen[c] {
+                    row_price[row_of[c]] += step
+                    column_price[c] -= step
+                } else {
+                    slack[c] -= step
+                }
+            }
+            at = next
+        }
+        while at != 0 {
+            let before = came_from[at]
+            row_of[at] = row_of[before]
+            at = before
+        }
+    }
+    let out: Vec<u64> = Vec.filled(rows, 0)
+    for c in 1..columns + 1 {
+        if row_of[c] != 0 {
+            out[row_of[c] - 1] = c - 1
+        }
+    }
+    out
+}
+
+/// The cheapest total for this table, or none if some pick can't be made or it is above `limit`.
+/// A total of `enough` or less is returned as soon as one is found, cheapest or not.
+priv fn cheapest(t: Table, cost: Vec<f64>, limit: f64, enough: f64) -> Option<f64> {
+    let rows = t.slots.len()
+    if rows > t.teams {
+        return .None
+    }
+    let chosen = assign(cost, rows, t.teams)
+    let total: f64 = 0.0
+    for slot in 0..rows {
+        let price = cost[slot * t.teams + chosen[slot]]
+        if price >= NEVER {
+            return .None
+        }
+        total += price
+    }
+    if total > limit {
+        return .None
+    }
+    // Two picks can't be the two sides of one game: try again without each side.
+    for slot in 1..rows {
+        let here = slot * t.teams
+        if t.slots[slot - 1] == t.slots[slot] && t.game[here + chosen[slot - 1]] == t.game[here + chosen[slot]] {
+            let best: Option<f64> = .None
+            let bound = limit
+            // Nothing below here can beat this total, so reaching it ends the search.
+            let stop = std.f64.max(enough, total + NOISE)
+            for team in [chosen[slot - 1], chosen[slot]] {
+                let without = cost.clone()
+                without[here - t.teams + team] = NEVER
+                without[here + team] = NEVER
+                if cheapest(t, without, bound, stop) is .Some(x) {
+                    best = .Some(x)
+                    if x <= stop {
+                        return best
+                    }
+                    bound = x - NOISE
+                }
+            }
+            return best
+        }
+    }
+    .Some(total)
+}
+
+/// The best legal choice for one week on its own, for leagues where teams can be used again.
+priv fn best_week(all: Vec<Side>, open: Vec<u64>, double: bool) -> Option<Vec<u64>> {
+    let lowest: f64 = std.f64.INFINITY
+    // Twice: find the lowest cost, then the first choice that is as good.
+    for pass in 0..2 {
+        for a in 0..open.len() {
+            for b in a + 1..(if double { open.len() } else { a + 2 }) {
+                let price = cost_of(all[open[a]].chance)
+                if double {
+                    if all[open[a]].game == all[open[b]].game {
+                        continue
+                    }
+                    price += cost_of(all[open[b]].chance)
+                }
+                if pass == 0 {
+                    lowest = std.f64.min(lowest, price)
+                } else if price <= lowest + TIE_TOLERANCE {
+                    let chosen: Vec<u64> = [open[a]]
+                    if double {
+                        chosen.push(open[b])
+                    }
+                    return .Some(move chosen)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn cost_of(chance: f64) -> f64 { -std.f64.clamp(chance, MIN_CHANCE, 1.0).ln() }
+
+/// pickem.optimize_plan: the picks most likely to survive every week from `first` to `last`.
+/// The first of equally good plans wins, trying each week's likeliest teams first and equal ones
+/// by name. None if no complete plan exists.
+pub fn best_plan(all: Vec<Side>, teams: u64, rules: Rules, first: u64, last: u64, used: Vec<bool>) -> Option<(f64, Vec<Pick>)> {
+    let slots: Vec<u64> = []
+    for week in first..last + 1 {
+        slots.push(week)
+        if rules.double_weeks.contains(week) {
+            slots.push(week)
+        }
+    }
+    let table = Table {
+        teams
+        cost: Vec.filled(slots.len() * teams, NEVER)
+        game: Vec.filled(slots.len() * teams, std.u64.MAX)
+        slots: move slots
+    }
+    // Each week's open sides, likeliest first: `all` is already in that order.
+    let open: Vec<Vec<u64>> = []
+    for week in first..last + 1 {
+        let here: Vec<u64> = []
+        let seen: Vec<bool> = Vec.filled(teams, false)
+        for i in 0..all.len() {
+            let s = all[i]
+            // A team listed twice in a week keeps its likelier game.
+            if s.week == week && !seen[s.team] && !(rules.once_only && used[s.team]) {
+                seen[s.team] = true
+                here.push(i)
+                for slot in 0..table.slots.len() {
+                    if table.slots[slot] == week {
+                        table.cost[slot * teams + s.team] = cost_of(s.chance)
+                        table.game[slot * teams + s.team] = s.game
+                    }
+                }
+            }
+        }
+        open.push(move here)
+    }
+
+    let cost = table.cost.clone()
+    let target: f64 = 0.0
+    if rules.once_only {
+        let .Some(total) = cheapest(table, cost, NEVER, 0.0) else { return .None }
+        target = total
+    }
+    let picks: Vec<Pick> = []
+    let survival: f64 = 1.0
+    let slot: u64 = 0
+    for w in 0..open.len() {
+        let double = slot + 1 < table.slots.len() && table.slots[slot + 1] == table.slots[slot]
+        let chosen: Vec<u64> = []
+        if rules.once_only {
+            for a in 0..open[w].len() {
+                let x = open[w][a]
+                // For one pick, a single pass with no partner.
+                for b in a + 1..(if double { open[w].len() } else { a + 2 }) {
+                    let y = if double { open[w][b] } else { x }
+                    if !chosen.is_empty() || (double && all[x].game == all[y].game) {
+                        continue
+                    }
+                    let fixed = keep_only(cost, teams, slot, all[x].team)
+                    if double {
+                        fixed = keep_only(fixed, teams, slot + 1, all[y].team)
+                    }
+                    if cheapest(table, fixed, target + TIE_TOLERANCE, target + TIE_TOLERANCE).is_some() {
+                        cost = move fixed
+                        chosen = if double { [x, y] } else { [x] }
+                    }
+                }
+                if !chosen.is_empty() {
+                    break
+                }
+            }
+        } else {
+            // Weeks don't affect each other when teams can be used again.
+            let .Some(found) = best_week(all, open[w], double) else { return .None }
+            chosen = move found
+        }
+        if chosen.len() == 2 && all[chosen[1]].team < all[chosen[0]].team {
+            chosen = [chosen[1], chosen[0]]
+        }
+        for i in chosen {
+            survival = survival * all[i].chance
+        }
+        picks.push(Pick { week: first + w, sides: move chosen })
+        slot += if double { 2 } else { 1 }
+    }
+    .Some((survival, move picks))
+}
+
+/// The same costs with one slot's pick decided.
+priv fn keep_only(cost: Vec<f64>, teams: u64, slot: u64, team: u64) -> Vec<f64> {
+    let out = cost.clone()
+    for c in 0..teams {
+        if c != team {
+            out[slot * teams + c] = NEVER
+        }
+    }
+    out
+}
