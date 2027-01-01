@@ -150,8 +150,9 @@ results.trial_questions = bench.questions.filter(([name]) => ["estimate", "backt
 // Searching for the best settings: an unfinished search, then the finished one.
 const searched = (verdict, rest) => ({
   from: [2026, 1], to: [2026, 16], span: "2026 Week 1 to 2026 Week 16", settings: file.nfl.settings, chosen: { ...file.nfl.settings, history_games: 16 }, changed: false, top: 7.51,
-  text: "16 games back", current_text: "24 games back", default_text: "24 games back", trials: [7.6, 7.7, 7.51].map(error => ({ settings: file.nfl.settings, error })),
-  tried: 3, result: verdict && { verdict, frame: { games: 240, best: 7.52, current: 7.6, standard: 7.6, change: -.08, margin: .1 }, rest },
+  text: "16 games back", current_text: "24 games back", default_text: "24 games back", at: 1, counted: 208,
+  trials: [[7.6, 24, .66], [7.7, 30, .7], [7.51, 16, .64]].map(([error, history_games, winners]) => ({ settings: { ...file.nfl.settings, history_games }, error, winners, text: `${history_games} games back` })),
+  tried: 3, result: verdict && { verdict, frame: { games: 240, best: 7.52, current: 7.6, standard: 7.6, change: -.08, margin: .1, winners: { games: 240, best: .65, current: .66, standard: .66, change: -.01, margin: .031 } }, rest },
 });
 let hunted = searched(null);
 const hunt = await open({
@@ -162,7 +163,7 @@ const hunt = await open({
     results.search_progress = hunt.text();
     results.search_page = await hunt.gear();
     await hunt.gear();
-    hunted = searched("same", { games: 530, best: 7.5, current: 7.49, standard: 7.49, change: .01, margin: .04 });
+    hunted = searched("same", { games: 530, best: 7.5, current: 7.49, standard: 7.49, change: .01, margin: .04, winners: { games: 530, best: .64, current: .63, standard: .63, change: .01, margin: null } });
     return null;
   },
 }, now);
@@ -172,6 +173,22 @@ results.search.push(hunt.text());
 await hunt.press("Start");
 for (let i = 0; i < 9; i++) await settled();
 results.search.push(hunt.text());
+// Both graphs: a tap on the second one's first dot, another axis, and a search from before winners were counted.
+const plots = () => hunt.all(e => e.tag === "svg" && /for each of 3 trials/.test(e.attributes["aria-label"] || ""));
+const drawing = () => plots().map(svg => [svg.attributes["aria-label"], ...["trial", "current", "found", "best"].map(kind => svg.children.filter(e => e instanceof Element && e.attributes.class === kind).map(e => Number(e.attributes.cx ?? /M([\d.]+)/.exec(e.attributes.d)[1])))]);
+results.graphs_of_search = [drawing()];
+plots()[1].events.click({ clientX: 60, clientY: 90 });
+results.graphs_of_search.push(hunt.text());
+await hunt.choose("Along the bottom", "history_games");
+results.graphs_of_search.push(drawing(), hunt.text());
+const counted = hunted;
+hunted = structuredClone(counted);
+hunted.trials.forEach(trial => { delete trial.winners; });
+delete hunted.counted;
+delete hunted.result.frame.winners;
+delete hunted.result.rest.winners;
+const aged_search = await open({ ...usual, best: league => (league === "nfl" ? hunted : null) }, now);
+results.graphs_of_search.push(await aged_search.gear());
 results.search_questions = hunt.questions.filter(([name]) => ["estimate", "estimateSearch", "optimize", "train", "saveSettings"].includes(name));
 
 // Reads of what the phone keeps can fail: always, for a piece damaged when the power went, or for a moment.

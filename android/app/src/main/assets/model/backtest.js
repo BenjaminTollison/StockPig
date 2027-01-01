@@ -50,9 +50,9 @@ const weeksOf = games => new Set(games.map(game => game.season + "|" + game.week
 /** Whether games are enough to judge a difference on. */
 export const enough = games => games.length >= MIN_GAMES && weeksOf(games) >= MIN_WEEKS;
 
-/** A mean difference and its standard error, null for too few weeks. Games of one week share a forest, so weeks are what varies. */
-export function change(ours, base) {
-  const all = ours.map((game, i) => game.off - base[i].off), centre = mean(all), weeks = new Map();
+/** A mean difference in `key` and its standard error, null for too few weeks. Games of one week share a forest, so weeks are what varies. */
+export function change(ours, base, key = "off") {
+  const all = ours.map((game, i) => game[key] - base[i][key]), centre = mean(all), weeks = new Map();
   ours.forEach((game, i) => { const week = game.season + "|" + game.week; weeks.set(week, (weeks.get(week) || 0) + all[i] - centre); });
   const spread = [...weeks.values()].reduce((sum, value) => sum + value * value, 0) * weeks.size / (weeks.size - 1);
   return { change: centre, error: weeks.size < MIN_WEEKS ? null : Math.sqrt(spread) / all.length };

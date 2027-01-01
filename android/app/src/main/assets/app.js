@@ -590,7 +590,7 @@ function optimizeBox(name, d) {
     now.best && searchResult(name, now.best), searchMethod());
 }
 function searchResult(name, found) {
-  const { result, trials } = found, figure = searchFigure(found);
+  const { result, trials } = found, figure = part("The graphs", () => searchGraphs(name, found));
   const row = (text, key) => h("tr", null, h("td", null, text), h("td.num", null, fixed(result.frame[key], 2)), result.rest && h("td.num", null, fixed(result.rest[key], 2)));
   const gain = ({ change, margin }) => `${signed(change, 2)} \u00b1 ${fixed(margin, 2)}`, isBest = result && result.verdict === "current", plain = result && found.default_text === found.current_text;
   return h("div", null,
@@ -602,6 +602,7 @@ function searchResult(name, found) {
         h("tbody", null, !isBest && row("Best found", "best"), row(`Current${plain ? ", the defaults" : ""}: ${found.current_text}`, "current"), !plain && row(`Default: ${found.default_text}`, "standard"),
           !isBest && h("tr", null, h("td", null, "Best against current"), h("td.num", null, gain(result.frame)), result.rest && h("td.num", null, gain(result.rest))),
           h("tr", null, h("td", null, "Games"), h("td.num", null, String(result.frame.games)), result.rest && h("td.num", null, String(result.rest.games)))))),
+      winnersTable(result, { isBest, plain, current: `Current${plain ? ", the defaults" : ""}`, standard: "Default" }),
       h("p.small", null, `The error in the time frame flatters the best settings, because they were picked for being lowest there. ${result.rest ? "The other weeks weren't used to pick them, so they are a fairer check, though not a separate one: earlier games also train later predictions. " : ""}The \u00b1 is a 95% margin${isBest ? "" : `, widened in the time frame for the ${plural(found.tried, "other setting")} tried so far`}.`),
     ] : h("p.small", null, `${fixed(found.top, 2)} points off in the quick test. It hasn't been compared in full yet: press Optimize again to finish.`),
     found.corrected && h("p.small", null, "A past result was corrected since this search. Run it again for up-to-date figures."),
@@ -609,18 +610,66 @@ function searchResult(name, found) {
     figure,
     !isBest && h("div.row", null, useThese(name, found.chosen)));
 }
-/** The error of every trial, and the best so far. */
-function searchFigure({ trials, settings }) {
-  const W = 360, H = 190, left = 40, right = W - 8, high = 12, base = 150, errors = trials.map(trial => trial.error), now = errors[0];
-  const low = Math.min(...errors), span = Math.max(Math.max(...errors) - low, .02), x = i => left + 8 + (right - left - 16) * (trials.length > 1 ? i / (trials.length - 1) : .5), y = error => base - 8 - (base - high - 16) * (error - low) / span;
-  const svg = h("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Error of each of ${plural(trials.length, "trial")}: from ${fixed(now, 2)} with the current settings to ${fixed(low, 2)} at best` });
-  for (const error of [low, low + span / 2, low + span]) svg.append(h("line.grid", { x1: left, x2: right, y1: y(error), y2: y(error) }), h("text", { x: left - 5, y: y(error) + 4, "text-anchor": "end" }, fixed(error, 2)));
-  let least = Infinity, path = "";
-  errors.forEach((error, i) => { const before = least; least = Math.min(least, error); path += i ? `H${x(i)}${least < before ? `V${y(least)}` : ""}` : `M${x(0)} ${y(least)}`; });
-  svg.append(h("path.best", { d: path }), ...errors.map((error, i) => h("circle.trial", { cx: x(i), cy: y(error), r: 3.5 }, h("title", null, `Trial ${i + 1}: ${fixed(error, 3)}`))),
-    h("line.axis", { x1: left, x2: right, y1: base, y2: base }), h("text", { x: x(0), y: base + 16, "text-anchor": "middle" }, "1"), trials.length > 1 && h("text", { x: x(trials.length - 1), y: base + 16, "text-anchor": "middle" }, String(trials.length)) || "",
-    h("text", { x: right, y: H - 4, "text-anchor": "end" }, "trial"));
-  return h("figure", null, svg, h("figcaption", null, "Points off per team for each trial, in the quick test. The line is the best so far; trial 1 is the current settings."));
+/** What the graphs of a search can have along the bottom. */
+const axesOf = name => [["trial", "Trial number"], ...FIELDS[name].map(([key, label]) => [key, label])];
+const share = value => (value === null || value === undefined ? "\u2013" : `${fixed(100 * value, 1)}%`);
+
+/** Every trial's error and its share of winners picked, over the same axis. Tapping a dot says more about that trial. */
+function searchGraphs(name, found) {
+  const now = state[name], { trials, chosen, settings } = found, axis = now.axis || "trial", same = (a, b) => Object.keys(a).every(key => a[key] === b[key]);
+  const places = trials.map((trial, i) => (axis === "trial" ? i + 1 : trial.settings[axis])), at = now.dot?.search === found.at ? now.dot.i : null, open = trials[at];
+  const marks = { current: trials.findIndex(trial => same(trial.settings, settings)), best: trials.findIndex(trial => same(trial.settings, chosen)) };
+  const common = { places, marks, at, label: axis === "trial" ? "trial" : axesOf(name).find(([key]) => key === axis)[1].toLowerCase(), pick: i => { now.dot = { search: found.at, i }; draw(); } };
+  const errors = trials.map(trial => trial.error), won = trials.map(trial => trial.winners ?? null), known = won.filter(value => value !== null), n = found.counted;
+  return h("div", null,
+    h("div.choices", null, h("label", null, "Along the bottom", h("select", { onchange: e => { now.axis = e.target.value; draw(); } }, axesOf(name).map(([key, text]) => h("option", { value: key, selected: key === axis }, text))))),
+    h("figure", null, dots({ ...common, values: errors, least: .02, text: value => fixed(value, 2), line: axis === "trial", says: `Points off per team for each of ${plural(trials.length, "trial")}` }),
+      h("figcaption", null, `Points off per team for each trial, in the quick test. ${marks.best === marks.current ? "The hollow dot is the current settings, the best found." : "The hollow dot is the current settings, the diamond the best found."}${axis === "trial" ? " The line is the best so far." : ""}`)),
+    known.length ? h("figure", null, dots({ ...common, values: won, least: .04, text: share, says: `Share of winners picked for each of ${plural(trials.length, "trial")}` }),
+      h("figcaption", null, `Winners picked: how often the likelier team won, for the same trials, on the ${plural(n, "game")} with enough tested games before them. The search doesn't use it.`))
+      : h("p.small", null, "This search is from before the app counted the winners picked. Run it again to see them."),
+    h("p.small", { "aria-live": "polite" }, open ? `Trial ${at + 1}: ${open.text}. ${fixed(open.error, 2)} points off per team, ${open.winners === null || open.winners === undefined ? "winners not counted" : `${share(open.winners)} of winners picked`}.` : "Tap a dot for that trial's settings."),
+    axis !== "trial" && h("p.small", null, "The other settings change from dot to dot too, so this doesn't show the effect of this setting alone."),
+    known.length > 0 && h("p.small", null, `One game is ${fixed(100 / n, 1)} percentage points of winners, so a small gap between dots is only a few games.`,
+      found.result?.frame.winners && found.result.verdict !== "current" && " The table above compares the best and current settings game by game, with a margin for chance."),
+    h("details", { open: now.allTrials, ontoggle: e => { now.allTrials = e.target.open; } }, h("summary", null, "All trials"), h("div.scroll", null, h("table", null,
+      h("thead", null, h("tr", null, ["Trial", "Settings", "Off", "Winners"].map((text, i) => h(i > 1 ? "th.num" : "th", null, text)))),
+      h("tbody", null, trials.map((trial, i) => h("tr", null, h("td", null, String(i + 1)), h("td", null, trial.text), h("td.num", null, fixed(trial.error, 2)), h("td.num", null, share(trial.winners)))))))));
+}
+/** One dot for each trial. `least` is the smallest range shown, so that tiny differences look tiny. */
+function dots({ places, values, marks, at, label, text, line, least, says, pick }) {
+  const W = 360, H = 190, left = 44, right = W - 8, high = 12, base = 150, known = values.map((value, i) => i).filter(i => values[i] !== null);
+  const seen = known.map(i => values[i]), middle = (Math.min(...seen) + Math.max(...seen)) / 2, span = Math.max(Math.max(...seen) - Math.min(...seen), least), low = middle - span / 2;
+  const first = Math.min(...places), last = Math.max(...places), x = i => left + 8 + (right - left - 16) * (last > first ? (places[i] - first) / (last - first) : .5), y = value => base - 8 - (base - high - 16) * (value - low) / span;
+  const svg = h("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${says}, from ${text(Math.min(...seen))} to ${text(Math.max(...seen))}`, onclick: event => {
+    const box = svg.getBoundingClientRect(), px = (event.clientX - box.left) * W / box.width, py = (event.clientY - box.top) * H / box.height;
+    pick(known.reduce((near, i) => (Math.hypot(x(i) - px, y(values[i]) - py) < Math.hypot(x(near) - px, y(values[near]) - py) ? i : near)));
+  } });
+  for (const value of [low, middle, low + span]) svg.append(h("line.grid", { x1: left, x2: right, y1: y(value), y2: y(value) }), h("text", { x: left - 5, y: y(value) + 4, "text-anchor": "end" }, text(value)));
+  if (at !== null) svg.append(h("line.mark", { x1: x(at), x2: x(at), y1: high - 4, y2: base }));
+  if (line) {
+    let best = Infinity, path = "";
+    values.forEach((value, i) => { const before = best; best = Math.min(best, value); path += i ? `H${x(i)}${best < before ? `V${y(best)}` : ""}` : `M${x(0)} ${y(best)}`; });
+    svg.append(h("path.best", { d: path }));
+  }
+  const dot = (i, kind) => svg.append(h("circle." + kind, { cx: x(i), cy: y(values[i]), r: kind === "trial" ? 3.5 : 5 }));
+  known.filter(i => i !== marks.current && i !== marks.best).forEach(i => dot(i, "trial"));
+  if (known.includes(marks.best) && marks.best !== marks.current) { const [cx, cy] = [x(marks.best), y(values[marks.best])]; svg.append(h("path.found", { d: `M${cx} ${cy - 7}L${cx + 7} ${cy}L${cx} ${cy + 7}L${cx - 7} ${cy}Z` })); }
+  if (known.includes(marks.current)) dot(marks.current, "current");
+  const end = (value, anchor, px) => h("text", { x: px, y: base + 16, "text-anchor": anchor }, String(value));
+  svg.append(h("line.axis", { x1: left, x2: right, y1: base, y2: base }), ...(last > first ? [end(first, "middle", left + 8), end(last, "middle", right - 8)] : [end(first, "middle", x(0))]), h("text", { x: right, y: H - 4, "text-anchor": "end" }, label));
+  return svg;
+}
+/** The likelier team's record with the best settings and the current ones. Shown beside the error, never used to choose. */
+function winnersTable({ frame, rest }, { isBest, plain, current, standard }) {
+  if (!frame.winners) return "";
+  const both = [frame.winners, rest?.winners].filter(Boolean), cells = make => both.map(part => h("td.num", null, make(part)));
+  const row = (text, key) => h("tr", null, h("td", null, text), cells(part => share(part[key])));
+  return h("div.scroll", null, h("table", null, h("caption", null, "Winners picked: how often the likelier team won. The search doesn't use it."),
+    h("thead", null, h("tr", null, h("th", null, "Settings"), h("th.num", null, "Time frame"), rest?.winners && h("th.num", null, "Other weeks"))),
+    h("tbody", null, !isBest && row("Best found", "best"), row(current, "current"), !plain && row(standard, "standard"),
+      !isBest && h("tr", null, h("td", null, "Best against current, in percentage points"), cells(({ change, margin }) => `${signed(100 * change)} \u00b1 ${margin === null ? "n/a" : fixed(100 * margin, 1)}`)),
+      h("tr", null, h("td", null, "Games"), cells(part => String(part.games))))));
 }
 const searchMethod = () => h("details", null, h("summary", null, "How the search works"),
   prose("p", "For settings $\\theta$, the error is the average miss over the $n$ games of the time frame. $\\Delta$ is a score minus its prediction, from earlier games only, for the home and the away team:"),
@@ -660,6 +709,9 @@ function trialResults(name, d, found, forget) {
         order.map(trial => h("tr", null, h("td", null, trial.text, trial.verdict === "current" && " (current)"), columns.map(([key]) => h("td.num", null, cell({ [key]: trial.figures[key]?.off }, key))))),
         Object.values(line).some(value => value !== null) && h("tr", null, h("td", null, "Betting line"), columns.map(([key]) => h("td.num", null, cell(line, key)))),
         h("tr", null, h("td", null, "League average"), columns.map(([key]) => h("td.num", null, cell(average, key))))))),
+    h("div.scroll", null, h("table", null, h("caption", null, "Winners picked: how often the likelier team won, on the same games."),
+      h("thead", null, h("tr", null, h("th", null, "Settings"), columns.map(([, text]) => h("th.num", null, text)))),
+      h("tbody", null, order.map(trial => h("tr", null, h("td", null, trial.text, trial.verdict === "current" && " (current)"), columns.map(([key]) => h("td.num", null, trial.figures[key] ? share(trial.figures[key].right) : ""))))))),
     span && h("p.small", null, `Settings are compared on ${span}. ${later} is held back as a check, because the best of several trials is partly lucky on the games it was picked on. The more settings you try, the larger a difference has to be to count.`),
     order.filter(trial => trial.verdict !== "current").map(trial => h("details", null, h("summary", null, trial.text), h("p", null, VERDICTS[trial.verdict](later)),
       h("div.scroll", null, h("table", null,

@@ -2,7 +2,7 @@
    next trial is the candidate with the largest expected improvement. Everything is fixed by the trials
    themselves, so a stopped search repeats itself. optimize.py is the reference. */
 
-import { MIN_GAMES, change, enough, normalBelow, width } from "./backtest.js";
+import { change, enough, judge, normalBelow, width, MIN_GAMES } from "./backtest.js";
 
 const LENGTHS = [0.15, 0.3, 0.6, 1.2];
 // Of the spread of the trials' errors. Small: a trial repeated gives the same answer, but neighbours jump a little.
@@ -142,15 +142,27 @@ const mean = values => values.reduce((sum, value) => sum + value, 0) / values.le
 /** The average over the games in `ids`. */
 export const errorOn = (off, ids) => mean(ids.map(id => off.get(id).off));
 
+/** Whether the likelier team won, by game: for showing only, the search never sees it. Needs earlier errors, so the first weeks tested have none. */
+export const winners = games => new Map([...judge(games)].map(([id, { season, week, right }]) => [id, { season, week, right }]));
+/** The share of winners picked on the games in `ids`, or null if some of them have no answer. */
+export const winnersOn = (won, ids) => (ids.length && ids.every(id => won.has(id)) ? mean(ids.map(id => won.get(id).right)) : null);
+
 /**
  * The best settings beside the current and default ones: on the time frame, where being picked flatters
  * them, and on all other weeks, which weren't used to pick them. `tried`: how many settings were tested.
+ * `won`, the same three's winners, adds the share picked and has no say in the verdict.
  */
-export function settle(best, current, standard, inside, tried) {
+export function settle(best, current, standard, inside, tried, won = null) {
   const shared = [...best.keys()].filter(id => current.has(id) && standard.has(id));
+  const picked = (all, wide) => {
+    const ids = all.filter(id => won.every(each => each.has(id)));
+    if (!ids.length) return null;
+    const [ours, now, usual] = won.map(each => ids.map(id => each.get(id))), { change: by, error } = change(ours, now, "right"), share = games => mean(games.map(game => game.right));
+    return { games: ids.length, best: share(ours), current: share(now), standard: share(usual), change: by, margin: error === null ? null : wide * error };
+  };
   const weigh = (ids, wide) => {
     const pick = off => ids.map(id => off.get(id)), { change: by, error } = change(pick(best), pick(current));
-    return { games: ids.length, best: errorOn(best, ids), current: errorOn(current, ids), standard: errorOn(standard, ids), change: by, margin: error === null ? null : wide * error };
+    return { games: ids.length, best: errorOn(best, ids), current: errorOn(current, ids), standard: errorOn(standard, ids), change: by, margin: error === null ? null : wide * error, ...(won && { winners: picked(ids, wide) }) };
   };
   const within = shared.filter(id => inside(best.get(id))), others = shared.filter(id => !inside(best.get(id)));
   const frame = weigh(within, width(tried)), rest = enough(others.map(id => best.get(id))) ? weigh(others, width(1)) : null;

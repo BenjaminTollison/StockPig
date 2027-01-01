@@ -44,6 +44,17 @@ phone.onWrite = () => {};
 // A search, then the same one with everything known already, stopped after its second trial.
 await ask("optimize", "nfl", frame);
 const whole = await ask("best", "nfl");
+const plainly = found => JSON.stringify([found.trials.map(({ settings, error }) => [settings, error]), found.result.settings, found.result.verdict, found.result.frame.change]);
+out.winners = { shares: whole.trials.map(trial => trial.winners), counted: whole.counted, frame: whole.result.frame.winners, games: whole.result.frame.games };
+// A search from before winners were counted gets them when it's run again, and picks the same settings.
+const aged = kept.settings["best-nfl"];
+aged.trials.forEach(trial => { delete trial.winners; });
+delete aged.counted;
+delete aged.result.frame.winners;
+out.winners.old = (await ask("best", "nfl")).trials.every(trial => trial.winners === undefined);
+await ask("optimize", "nfl", frame);
+const redone = await ask("best", "nfl");
+out.winners.again = [plainly(redone) === plainly(whole), JSON.stringify(redone.trials.map(trial => trial.winners)) === JSON.stringify(out.winners.shares)];
 out.search = { trials: whole.trials.length, verdict: whole.result.verdict, corrected: whole.corrected, tried: whole.tried };
 const again = async limit => {
   const lengths = [], count = grown;

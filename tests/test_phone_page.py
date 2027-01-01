@@ -318,6 +318,34 @@ class PhonePageTests(unittest.TestCase):
         wanted = self.results["search_questions"][-1][2]
         self.assertEqual((wanted["budget"], wanted["earlier"], wanted["from"][0]), (20, False, wanted["to"][0]))
 
+    def test_winners_are_shown_beside_the_error_but_not_used(self):
+        by_trial, tapped, by_setting, text, old = self.results["graphs_of_search"]
+        error, winners = by_trial
+        self.assertEqual([error[0], winners[0]], [
+            "Points off per team for each of 3 trials, from 7.51 to 7.70", "Share of winners picked for each of 3 trials, from 64.0% to 70.0%"])
+        # The same trials line up; the lowest error is marked in both, not the most winners. Only the error has a best so far.
+        self.assertEqual(error[1:4], winners[1:4])
+        self.assertEqual([len(dots) for dots in error[1:]], [1, 1, 1, 1])
+        self.assertEqual(winners[4], [])
+        trial, current, found = (dots[0] for dots in winners[1:4])
+        self.assertLess(current, trial)
+        self.assertLess(trial, found)
+        self.assertIn("Trial 1: 24 games back. 7.60 points off per team, 66.0% of winners picked.", tapped)
+        self.assertNotIn("doesn't show the effect of this setting alone", tapped)
+        # By games back: 16, 24 and 30.
+        trial, current, found = (dots[0] for dots in by_setting[1][1:4])
+        self.assertLess(found, current)
+        self.assertLess(current, trial)
+        self.assertEqual(by_setting[0][4], [])
+        self.assertIn("doesn't show the effect of this setting alone", text)
+        self.assertIn("One game is 0.5 percentage points of winners, so a small gap between dots is only a few games. The table above compares", text)
+        self.assertRegex(text, r"Winners picked: .* Best found 65\.0% 64\.0% Current, the defaults 66\.0% 63\.0% Best against current, in percentage points \u22121\.0 \u00b1 3\.1 \+1\.0 \u00b1 n/a Games 240 530")
+        # Missing, not zero.
+        self.assertIn("This search is from before the app counted the winners picked.", old)
+        self.assertNotIn("of winners picked for", old)
+        self.assertNotIn(" 0.0%", old)
+        self.assertRegex(old, r"All trials .* 24 games back 7\.60 \u2013")
+
     def test_a_long_run_says_how_long_and_waits_for_a_yes(self):
         text, runs = self.results["offer"]
         self.assertIn("This will take about 80 seconds on this phone", text)

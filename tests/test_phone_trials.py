@@ -40,6 +40,19 @@ class PhoneTrialTests(unittest.TestCase):
         self.assertEqual(self.results["finished_stays"], [None, ["result"], 0])
         self.assertEqual(self.results["longer_stays"], ["Stopped.", [4, 5], 0])
 
+    def test_winners_are_kept_with_the_trials(self):
+        found = self.results["winners"]
+        self.assertEqual(len(found["shares"]), 8)
+        for share in found["shares"]:
+            self.assertTrue(0.3 < share < 0.9)
+            # A whole number of games.
+            self.assertAlmostEqual(share * found["counted"], round(share * found["counted"]), places=9)
+        # The first weeks have too few games tested before them in the quick test, not in the full one.
+        self.assertLess(found["counted"], found["frame"]["games"])
+        self.assertEqual(found["frame"]["games"], found["games"])
+        self.assertTrue(found["old"])
+        self.assertEqual(found["again"], [True, True])
+
     def test_a_stopped_search_counts(self):
         self.assertEqual(self.results["counted"], [4, 4])
         unreadable, why, names = self.results["ledger"]

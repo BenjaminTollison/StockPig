@@ -70,6 +70,10 @@ class OptimizeTests(unittest.TestCase):
         self.assertLess(abs(found[0]["rest"]["change"]), found[0]["rest"]["margin"])
         self.assertEqual([each["verdict"] for each in found[1:]], ["better", "same", "current", "unchecked", "few"])
         self.assertIsNone(found[4]["rest"])
+        for each in found:
+            self.assertTrue(each["unmoved"])
+            self.assertAlmostEqual(each["winners"]["best"] + each["turned"]["best"], 1)
+            self.assertAlmostEqual(each["winners"]["change"], each["winners"]["best"] - each["winners"]["current"])
         # Six weeks are too few for a margin, and so for a verdict, in the time frame and outside it.
         self.assertIsNone(found[5]["frame"]["margin"])
         # The figures, worked out again here.

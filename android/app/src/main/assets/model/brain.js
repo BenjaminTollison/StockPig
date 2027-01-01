@@ -583,7 +583,8 @@ async function optimize(league, wanted, progress) {
       });
       goOn();
       if (trees) spent += (lesson.weeks.length - before) * each;
-      return optimal.pointsOff(testedGames(p, lesson, answers));
+      const tested = testedGames(p, lesson, answers);
+      return { off: optimal.pointsOff(tested), won: optimal.winners(tested) };
     };
     const save = async () => {
       // The same search begun again repeats its first trials: what it found before stays until there is more.
@@ -592,13 +593,19 @@ async function optimize(league, wanted, progress) {
       await store.put("settings", "best-" + league, found);
     };
     say();
+    // Winners picked, trial by trial, on the games that the first trial has an answer for. The search isn't told.
+    let counted = null;
+    const shares = [];
     const searched = await optimal.search(dims, [settings, defaults].map(each => optimal.pointOf(dims, each)), trials, async point => {
-      const off = await test(optimal.settingsAt(dims, point), inside, SEARCH_TREES[league]);
+      const { off, won } = await test(optimal.settingsAt(dims, point), inside, SEARCH_TREES[league]);
       if (games.some(id => !off.has(id))) throw new Error("Some settings can't predict every game in that time frame. Choose a later start.");
+      counted ||= games.filter(id => won.has(id));
+      shares.push(optimal.winnersOn(won, counted));
       return optimal.errorOn(off, games);
     }, async done => {
       goOn();
-      found.trials = done.map(({ point, error }) => ({ settings: optimal.settingsAt(dims, point), error }));
+      found.trials = done.map(({ point, error }, i) => ({ settings: optimal.settingsAt(dims, point), error, winners: shares[i] }));
+      found.counted = counted.length;
       // It counts before its result can be seen, so a stopped search counts too.
       await triedOf(league, [found.trials.at(-1).settings]);
       Object.assign(found, await stamp(found.trials.at(-1).settings));
@@ -609,14 +616,14 @@ async function optimize(league, wanted, progress) {
     const same = learn.sameSettings, rivals = searched.map(({ point, error }) => ({ settings: optimal.settingsAt(dims, point), error }))
       .filter(trial => !same(trial.settings, settings) && !same(trial.settings, defaults)).sort((a, b) => a.error - b.error).slice(0, FINALISTS);
     const current = await test(settings, () => true), standard = same(settings, defaults) ? current : await test(defaults, () => true);
-    let best = { settings, error: optimal.errorOn(current, games), full: current };
-    const consider = (wanted, off) => { const error = optimal.errorOn(off, games); if (error < best.error) best = { settings: wanted, error, full: off }; };
+    let best = { settings, error: optimal.errorOn(current.off, games), full: current };
+    const consider = (wanted, full) => { const error = optimal.errorOn(full.off, games); if (error < best.error) best = { settings: wanted, error, full }; };
     consider(defaults, standard);
     for (const rival of rivals) consider(rival.settings, await test(rival.settings, inside));
     const full = best.full === current || best.full === standard ? best.full : await test(best.settings, () => true);
     goOn();
     found.tried = await othersTried(league, settings);
-    found.result = { settings: best.settings, defaults, ...optimal.settle(full, current, standard, inside, found.tried) };
+    found.result = { settings: best.settings, defaults, ...optimal.settle(full.off, current.off, standard.off, inside, found.tried, [full, current, standard].map(each => each.won)) };
     await save();
     await tidy(league).catch(problem => console.warn("tidy", problem));
   } finally {
@@ -633,7 +640,7 @@ async function best(league) {
   const current = league === "college" ? { ...settings, first_season: college.firstSeason(settings, now.season) } : settings;
   const top = found.trials.reduce((low, trial) => (trial.error < low.error ? trial : low)), chosen = found.result?.settings || top.settings;
   return {
-    ...found, span: `${name(found.from)} to ${name(found.to)}`, chosen, text: text(chosen), corrected: await stampOf(league, found.years, found.through) !== found.stamp, current_text: text(found.settings), changed: !learn.sameSettings(found.settings, current),
+    ...found, trials: found.trials.map(trial => ({ ...trial, text: text(trial.settings) })), span: `${name(found.from)} to ${name(found.to)}`, chosen, text: text(chosen), corrected: await stampOf(league, found.years, found.through) !== found.stamp, current_text: text(found.settings), changed: !learn.sameSettings(found.settings, current),
     default_text: found.result && text(found.result.defaults), top: top.error,
   };
 }

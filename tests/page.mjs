@@ -10,6 +10,7 @@ export class Element {
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addEventListener(name, act) { this.events[name] = act; }
   scrollIntoView() {}
+  getBoundingClientRect() { return { left: 0, top: 0, width: 360, height: 190 }; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   get textContent() { return this.children.map(c => c instanceof Element ? c.textContent : String(c)).join(" "); }

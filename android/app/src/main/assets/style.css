@@ -34,6 +34,7 @@ figure { margin: 1rem 0; }
 figcaption { font-size: .93rem; margin: 0 0 .4rem; }
 figure.plot figcaption { margin: .4rem 0 0; }
 .scroll { overflow-x: auto; }
+.scroll + .scroll { margin-top: 1rem; }
 table { width: 100%; border-collapse: collapse; border-top: 1.6px solid var(--rule); border-bottom: 1.6px solid var(--rule); font-size: .97rem; }
 th { font-weight: 400; text-align: left; vertical-align: bottom; border-bottom: 1px solid var(--rule); }
 th, td { padding: .3rem .45rem; }
@@ -111,7 +112,8 @@ svg .grid { stroke: var(--hair); stroke-width: 1; }
 svg .mark { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
 svg .actual { stroke: var(--ink); stroke-width: 2.5; }
 svg .best { fill: none; stroke: var(--rule); stroke-width: 1.5; }
-svg .trial { fill: var(--ink); }
+svg .trial, svg .found { fill: var(--ink); }
+svg .current { fill: var(--paper); stroke: var(--ink); stroke-width: 2; }
 svg .middle { fill: var(--wash); stroke: var(--hair); }
 .tie-fill { fill: var(--soft); }
 .home-fill { fill: var(--home); } .away-fill { fill: var(--away); }

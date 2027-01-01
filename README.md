@@ -193,6 +193,7 @@ The phone app's Settings can also backtest other settings: it predicts the same 
 them and compares the errors, without touching the model. `backtest.py` is the reference for
 those figures. Optimize searches for the settings with the smallest error in a chosen time frame,
 with a Gaussian process and expected improvement; `optimize.py` is its reference.
+It also shows how often each trial's likelier team won, which has no part in the search.
 
 ## Tests
 
