@@ -7,12 +7,14 @@ import { layoutOf } from "./files.js";
 import * as college from "./college.js";
 import * as learn from "./learn.js";
 import * as ranking from "./ranking.js";
+import * as trying from "./backtest.js";
+import * as optimal from "./optimize.js";
 import * as store from "./store.js";
 
 const LEAGUES = { nfl, college };
 // Raise this when saved models or files from before can't be used any more.
 const VERSION = 1;
-const DAY = 86400000, KEEP_MODELS = 4, KEEP_WEEKS = 400, SETTLED = 9 * DAY;
+const DAY = 86400000, KEEP_MODELS = 4, KEEP_WEEKS = 3000, TRIED_SEASONS = 2, SETTLED = 9 * DAY;
 // Lowest, highest and whether it must be a whole number: training.py's limits.
 const LIMITS = {
   nfl: { history_games: [4, 40, true], half_life_games: [1, 40, false], train_seasons: [1, 6, true] },
@@ -82,6 +84,14 @@ const files = new Map();
 /** Whether any of these had only a stand-in when it was last asked for. */
 const anyUnread = keys => keys.some(key => !files.has(key));
 
+/** Reads each file once, so that a long run isn't changed by results that arrive meanwhile. */
+function pinned() {
+  const kept = new Map();
+  return { now: null, rowsOf: async key => {
+    if (!kept.get(key)) kept.set(key, await rowsOf(key));
+    return kept.get(key);
+  } };
+}
 /** A published file's rows: the newest kept copy, else the one shipped with the app, else null. */
 async function rowsOf(key) {
   if (!files.has(key)) {
@@ -109,7 +119,8 @@ const playKeys = (league, season, settings) => LEAGUES[league].seasonsNeeded(sea
 const gameKeys = (league, season, settings) => league === "nfl" ? ["nfl-games"]
   : college.seasonsNeeded(season, settings).map(year => `college-games-${year}`);
 
-async function load(league, season, settings) {
+const newestRows = key => rowsOf(key);
+async function load(league, season, settings, rowsOf = newestRows) {
   const gather = async keys => (await Promise.all(keys.map(rowsOf))).flatMap(file => file?.rows || []);
   const keys = playKeys(league, season, settings), missing = [];
   for (const key of [...keys, ...gameKeys(league, season, settings)]) {
@@ -309,24 +320,41 @@ async function ranked(league, p, games, sums, trees) {
 
 let training = null;
 
+// The tested weeks shipped with the app, read once.
+const shipped = new Map();
 async function heldWeeks(league) {
-  const known = new Map(Object.entries((await (await fetch(`../pack/held-${league}.json`)).json())).map(([name, answers]) => [name, Float64Array.from(answers)]));
+  if (!shipped.has(league)) shipped.set(league, Object.entries(await (await fetch(`../pack/held-${league}.json`)).json()).map(([name, answers]) => [name, Float64Array.from(answers)]));
+  const known = new Map(shipped.get(league));
   for (const row of await store.all("held")) if (row.league === league) known.set(row.name, row.answers);
   return known;
 }
 
-async function lessonFor(league) {
-  const now = await currentWeek(league), { settings, lost } = await settingsOf(league), model = LEAGUES[league];
+async function lessonFor(league, trial = null, pin = pinned()) {
+  const now = pin.now ||= await currentWeek(league), { settings: saved, lost } = await settingsOf(league), model = LEAGUES[league], settings = trial || saved;
   if (lost) throw new Error("The phone couldn't read the saved training settings. Try again, or save them again first.");
-  const { games, sums } = await load(league, now.season, settings), p = model.prepare(games, sums, now.season, now.week, settings);
+  const { games, sums } = await load(league, now.season, settings, pin.rowsOf), p = model.prepare(games, sums, now.season, now.week, settings);
   // A stand-in for a copy that can't be read now is good enough to look at, not to learn from.
   if (anyUnread([...playKeys(league, now.season, settings), ...gameKeys(league, now.season, settings)])) throw new Error("The phone couldn't read some saved results. Try again in a moment.");
   return { now, settings, p, lesson: model.lessons(p), known: await heldWeeks(league) };
 }
 
 /** How many past weeks a run would test, and about how many seconds it takes on this phone. */
-async function estimate(league) {
-  const { lesson, known } = await lessonFor(league), { fresh } = await learn.plan(lesson, known), sample = Math.ceil(lesson.rules.trees / 50);
+async function estimate(league, wanted = null) {
+  if (wanted) {
+    const lessons = await trialLessons(league, clean(league, wanted));
+    let weeks = 0, rows = 0;
+    for (const { lesson, known } of lessons) for (const i of (await learn.plan(lesson, known)).fresh) { weeks++; rows += lesson.weeks[i].y.length; }
+    return { weeks, seconds: weeks ? speed(lessons[0].lesson) * rows / lessons[0].lesson.final.y.length / crewSize : 0 };
+  }
+  const { lesson, known } = await lessonFor(league), { fresh } = await learn.plan(lesson, known), forest = speed(lesson);
+  // A forest's time grows with the rows it learns from.
+  const rows = fresh.reduce((sum, i) => sum + lesson.weeks[i].y.length, 0) / lesson.final.y.length;
+  return { weeks: fresh.length, seconds: Math.max(forest, forest * (1 + rows) / crewSize) };
+}
+
+/** About how many seconds the full forest takes on this phone. */
+function speed(lesson) {
+  const sample = Math.ceil(lesson.rules.trees / 50);
   // The first tries are slow while the phone warms up, or is busy with something else: the quickest counts.
   const began = performance.now();
   let quickest = Infinity;
@@ -335,10 +363,7 @@ async function estimate(league) {
     engine.grow({ ...lesson.final, asked: new Float64Array(0), rules: { ...lesson.rules, trees: sample } });
     quickest = Math.min(quickest, performance.now() - start);
   }
-  const forest = quickest / sample * lesson.rules.trees / 1000;
-  // A forest's time grows with the rows it learns from.
-  const rows = fresh.reduce((sum, i) => sum + lesson.weeks[i].y.length, 0) / lesson.final.y.length;
-  return { weeks: fresh.length, seconds: Math.max(forest, forest * (1 + rows) / crewSize) };
+  return quickest / sample * lesson.rules.trees / 1000;
 }
 
 async function train(league, progress) {
@@ -381,15 +406,246 @@ async function tidy(league) {
   await store.remove("held", weeks.slice(KEEP_WEEKS).map(row => row.name));
 }
 
-async function saveSettings(league, wanted) {
+// ---------------------------------------------------------------- trying out settings
+
+/** The current settings' lesson and a trial's, without the seasons before the ones compared. */
+async function trialLessons(league, wanted, pin = pinned()) {
+  const { settings } = await settingsOf(league), lessons = [];
+  for (const trial of learn.sameSettings(settings, wanted) ? [settings] : [settings, wanted]) lessons.push(await trialLesson(league, trial, pin));
+  return lessons;
+}
+async function trialLesson(league, trial, pin) {
+  const { season } = pin.now ||= await currentWeek(league), missing = [];
+  // Earlier seasons that only this trial needs.
+  for (const key of [...gameKeys(league, season, trial), ...playKeys(league, season, trial)]) if (!await pin.rowsOf(key)) missing.push(key);
+  for (const key of missing) {
+    await update(league, key, !key.endsWith(String(season)), {});
+    if (!await pin.rowsOf(key) && !key.endsWith(`plays-${season}`)) throw new Error("An earlier season couldn't be downloaded. Check the connection and try again.");
+  }
+  const found = await lessonFor(league, trial, pin);
+  found.lesson.weeks = found.lesson.weeks.filter(week => gameOf(league, found.p, week).season >= season - TRIED_SEASONS);
+  return found;
+}
+/** Names the results of some seasons up to a week. A correction changes the name; new weeks don't. */
+async function stampOf(league, years, through, rowsOf = newestRows) {
+  const read = async keys => (await Promise.all(keys.map(rowsOf))).flatMap(file => file?.rows || []), wanted = new Set(years);
+  const games = (await read(league === "nfl" ? ["nfl-games"] : years.map(year => `college-games-${year}`))).filter(game => wanted.has(game.season) && orderOf(game) <= through);
+  const ids = new Set(games.map(game => game.game_id ?? game.id)), sums = (await read(years.map(year => `${league}-plays-${year}`))).filter(row => ids.has(row[0]));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([games, sums]))));
+  return Array.from(hash.subarray(0, 16), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+const orderOf = game => 100 * game.season + game.week;
+
+/** Every setting tested on this season's and the last two's games. The more there are, the luckier the best one. */
+async function triedOf(league, more = []) {
+  const { season } = await currentWeek(league), kept = await store.get("settings", "tried-" + league).catch(() => { throw new Error("The phone couldn't read how many settings were tried. Try again in a moment, or clear the trials."); }), old = kept?.season === season ? kept.names : [];
+  const names = [...new Set([...old, ...more.map(learn.describe[league])])];
+  if (names.length > old.length) await store.put("settings", "tried-" + league, { season, names });
+  return names;
+}
+const othersTried = async (league, settings) => (await triedOf(league)).filter(name => name !== learn.describe[league](settings)).length;
+
+/** A game of a tested week, for its season and week. */
+const gameOf = (league, p, week) => (league === "nfl" ? p.games[week.rows[0] >> 1] : week.rows[0].game);
+
+/** Tests trial settings on past weeks beside the current ones. Changes neither the model nor the saved settings. */
+async function backtest(league, wanted, progress) {
+  if (training) throw new Error("A training run is already under way.");
+  const crew = training = new Crew(crewSize), goOn = () => { if (training !== crew) throw new Error("Stopped."); };
+  try {
+    // Trials that can't be read now must not be replaced by the new ones alone.
+    await trialsOf(league);
+    await triedOf(league);
+    const pin = pinned(), lessons = await trialLessons(league, clean(league, wanted), pin), made = [];
+    goOn();
+    const totals = await Promise.all(lessons.map(async ({ lesson, known }) => (await learn.plan(lesson, known)).fresh.length)), total = totals.reduce((sum, n) => sum + n, 0);
+    for (const [i, { lesson, known, p, settings }] of lessons.entries()) {
+      const before = totals.slice(0, i).reduce((sum, n) => sum + n, 0);
+      const { answers } = await learn.train(lesson, known, {
+        workers: crewSize, final: false, progress: done => progress(before + done, total), grow: job => crew.run("grow", job),
+        keep: (name, found) => store.put("held", name, { name, league, answers: found, at: Date.now() }),
+      });
+      goOn();
+      const games = LEAGUES[league].testedGames(p, lesson, answers), { season } = pin.now, through = Math.max(...games.map(orderOf));
+      made.push({ id: `${Date.now()}-${i}`, settings, games, season, through, stamp: await stampOf(league, LEAGUES[league].seasonsNeeded(season, settings), through, pin.rowsOf) });
+    }
+    const others = (await trialsOf(league)).filter(old => !made.some(trial => learn.sameSettings(trial.settings, old.settings)));
+    goOn();
+    await triedOf(league, made.map(trial => trial.settings));
+    goOn();
+    await store.put("settings", "trials-" + league, [...others.slice(-(trying.KEEP - made.length)), ...made]);
+    await tidy(league).catch(problem => console.warn("tidy", problem));
+  } finally {
+    if (training === crew) training = null;
+    crew.stop(new Error("Stopped."));
+  }
+}
+
+const trialsOf = async league => await store.get("settings", "trials-" + league).catch(() => { throw new Error("The phone couldn't read the earlier trials. Try again in a moment, or clear them."); }) || [];
+
+/** Every kept trial beside the current settings. Those from before a past result was corrected can't be compared. */
+async function trials(league) {
+  const { settings } = await settingsOf(league);
+  let kept, tried;
+  try { [kept, tried] = [await trialsOf(league), await othersTried(league, settings)]; } catch { return { trials: [], kept: 0, old: 0, unreadable: true }; }
+  const stamps = new Map(), valid = [];
+  for (const trial of kept) {
+    const years = LEAGUES[league].seasonsNeeded(trial.season, trial.settings), key = [trial.through, ...years].join();
+    if (!stamps.has(key)) stamps.set(key, await stampOf(league, years, trial.through));
+    if (stamps.get(key) === trial.stamp) valid.push(trial);
+  }
+  const found = trying.compare(valid, trial => learn.sameSettings(trial.settings, settings), tried);
+  found?.trials.forEach(trial => { trial.text = learn.describe[league](trial.settings); });
+  return { trials: [], ...found, kept: kept.length, old: kept.length - valid.length };
+}
+
+/** Forgets one trial, or all of them. */
+async function forgetTrials(league, id = null) {
+  // What was tried still counts, unless it can't be read: then clearing starts it afresh.
+  if (id === null) await triedOf(league).catch(() => store.remove("settings", ["tried-" + league]));
+  await store.put("settings", "trials-" + league, id === null ? [] : (await trialsOf(league)).filter(trial => trial.id !== id));
+}
+
+// ---------------------------------------------------------------- searching for the best settings
+
+// The search grows small forests and the finalists full ones: small ones rank settings alike, in a fraction of the time.
+const SEARCH_TREES = { nfl: 200, college: 100 }, FINALISTS = 3, BUDGET = [8, 30];
+/** What a search would do. `wanted`: from and to as [season, week], the number of trials, and whether to fetch earlier college seasons. */
+async function searchPlan(league, { from, to, budget, earlier }, pin = pinned()) {
+  if (!(Number.isInteger(budget) && budget >= BUDGET[0] && budget <= BUDGET[1])) throw new Error(`The number of trials goes from ${BUDGET[0]} to ${BUDGET[1]}.`);
+  const model = LEAGUES[league], { season } = pin.now ||= await currentWeek(league), { settings: saved } = await settingsOf(league);
+  // A first season still to come means last season, as in training.
+  const settings = league === "college" ? { ...saved, first_season: college.firstSeason(saved, season) } : saved;
+  const [low, high] = [from, to].map(([year, week]) => 100 * year + week), inside = game => orderOf(game) >= low && orderOf(game) <= high;
+  const current = await trialLesson(league, settings, pin), standard = await trialLesson(league, model.DEFAULTS, pin);
+  const rows = current.lesson.weeks.filter(week => inside(gameOf(league, current.p, week)));
+  // Every trial is judged on the games that both the current and the default settings can predict.
+  const tested = ({ p, lesson }) => new Set(lesson.weeks.filter(week => inside(gameOf(league, p, week))).flatMap(week => week.rows.filter(row => league === "nfl" || row.shown).map(row => (league === "nfl" ? p.games[row >> 1].game_id : row.game.id))));
+  const usual = tested(standard), games = [...tested(current)].filter(id => usual.has(id));
+  if (games.length < trying.MIN_GAMES) throw new Error(`There are only ${games.length} tested games in that time frame. Choose a longer one, with at least ${trying.MIN_GAMES}.`);
+  const oldest = earlier ? LIMITS.college.first_season[0] : Math.min(settings.first_season, model.DEFAULTS.first_season);
+  const dims = optimal.space(league, settings, model.DEFAULTS, Math.floor(low / 100), oldest);
+  const total = dims.reduce((all, { values }) => all * values.length, 1), trials = Math.min(budget, total), small = SEARCH_TREES[league] / current.lesson.rules.trees;
+  // A forest's time grows with the rows it learns from.
+  const size = weeks => weeks.reduce((sum, week) => sum + week.y.length, 0) / current.lesson.final.y.length, weeks = size(rows), others = size(current.lesson.weeks) - weeks;
+  // In full forests. The current and default settings are needed on every week too, but are often known.
+  const known = async ({ lesson, known }) => size((await learn.plan(lesson, known)).fresh.map(i => lesson.weeks[i]));
+  const forests = trials * weeks * small + FINALISTS * weeks + others + await known(current) + (learn.sameSettings(settings, model.DEFAULTS) ? 0 : await known(standard));
+  return { settings, dims, inside, games, trials, small, forests, current };
+}
+async function estimateSearch(league, wanted) {
+  const { trials, forests, current } = await searchPlan(league, wanted);
+  return { weeks: trials, seconds: speed(current.lesson) * forests / crewSize };
+}
+
+/** Looks for the training settings with the smallest error in a time frame. Changes neither the model nor the saved settings. */
+async function optimize(league, wanted, progress) {
+  if (training) throw new Error("A training run is already under way.");
+  const crew = training = new Crew(crewSize), goOn = () => { if (training !== crew) throw new Error("Stopped."); };
+  try {
+    const pin = pinned(), { settings, dims, inside, games, trials, forests, small, current: lately } = await searchPlan(league, wanted, pin), { DEFAULTS: defaults, testedGames } = LEAGUES[league];
+    const { season } = pin.now, years = new Set(), stamps = new Map(), through = Math.max(...lately.lesson.weeks.map(week => orderOf(gameOf(league, lately.p, week))));
+    // The results every setting so far learned from or was judged on, also in the weeks outside the time frame.
+    const stamp = async (...tried) => {
+      tried.forEach(each => LEAGUES[league].seasonsNeeded(season, each).forEach(year => years.add(year)));
+      const all = [...years].sort((a, b) => a - b), key = all.join();
+      if (!stamps.has(key)) stamps.set(key, await stampOf(league, all, through, pin.rowsOf));
+      return { years: all, stamp: stamps.get(key) };
+    };
+    // What the trials themselves depend on. New weeks after the time frame leave it as it is.
+    const source = await stampOf(league, LEAGUES[league].seasonsNeeded(season, settings), 100 * wanted.to[0] + wanted.to[1], pin.rowsOf);
+    const found = { at: Date.now(), asked: JSON.stringify([wanted.from, wanted.to, wanted.earlier, settings, source]), through, ...await stamp(settings, defaults), from: wanted.from, to: wanted.to, settings, trials: [], result: null }, text = learn.describe[league];
+    const before = await store.getOr("settings", "best-" + league);
+    await triedOf(league);
+    goOn();
+    // Known weeks take no time, so they don't count towards the speed.
+    let spent = 0, grown = 0, began = performance.now();
+    const say = () => {
+      const best = found.trials.length ? found.trials.reduce((low, trial) => (trial.error < low.error ? trial : low)) : null;
+      progress(Math.min(spent, forests), forests, {
+        trial: found.trials.length, trials, best: best && { text: text(best.settings), error: best.error },
+        left: grown > 1 ? (performance.now() - began) / 1000 / grown * Math.max(forests - spent, 0) : null,
+      });
+    };
+    const test = async (wanted, within, trees) => {
+      goOn();
+      const { lesson, p, known } = await trialLesson(league, wanted, pin), share = trees ? small : 1;
+      goOn();
+      lesson.weeks = lesson.weeks.filter(week => within(gameOf(league, p, week)));
+      if (trees) lesson.rules = { ...lesson.rules, trees };
+      const each = share * lesson.weeks.reduce((sum, week) => sum + week.y.length, 0) / lesson.weeks.length / lesson.final.y.length;
+      let before = 0;
+      const { answers } = await learn.train(lesson, known, {
+        workers: crewSize, final: false, grow: job => crew.run("grow", job), keep: (name, made) => store.put("held", name, { name, league, answers: made, at: Date.now() }),
+        progress: done => { spent += (done - before) * each; grown += (done - before) * each; before = done; say(); },
+      });
+      goOn();
+      if (trees) spent += (lesson.weeks.length - before) * each;
+      return optimal.pointsOff(testedGames(p, lesson, answers));
+    };
+    const save = async () => {
+      // The same search begun again repeats its first trials: what it found before stays until there is more.
+      if (!found.result && before?.asked === found.asked && (before.result || before.trials.length >= found.trials.length)) return;
+      goOn();
+      await store.put("settings", "best-" + league, found);
+    };
+    say();
+    const searched = await optimal.search(dims, [settings, defaults].map(each => optimal.pointOf(dims, each)), trials, async point => {
+      const off = await test(optimal.settingsAt(dims, point), inside, SEARCH_TREES[league]);
+      if (games.some(id => !off.has(id))) throw new Error("Some settings can't predict every game in that time frame. Choose a later start.");
+      return optimal.errorOn(off, games);
+    }, async done => {
+      goOn();
+      found.trials = done.map(({ point, error }) => ({ settings: optimal.settingsAt(dims, point), error }));
+      // It counts before its result can be seen, so a stopped search counts too.
+      await triedOf(league, [found.trials.at(-1).settings]);
+      Object.assign(found, await stamp(found.trials.at(-1).settings));
+      await save();
+      say();
+    });
+    // The finalists again with full forests, beside the current and default settings.
+    const same = learn.sameSettings, rivals = searched.map(({ point, error }) => ({ settings: optimal.settingsAt(dims, point), error }))
+      .filter(trial => !same(trial.settings, settings) && !same(trial.settings, defaults)).sort((a, b) => a.error - b.error).slice(0, FINALISTS);
+    const current = await test(settings, () => true), standard = same(settings, defaults) ? current : await test(defaults, () => true);
+    let best = { settings, error: optimal.errorOn(current, games), full: current };
+    const consider = (wanted, off) => { const error = optimal.errorOn(off, games); if (error < best.error) best = { settings: wanted, error, full: off }; };
+    consider(defaults, standard);
+    for (const rival of rivals) consider(rival.settings, await test(rival.settings, inside));
+    const full = best.full === current || best.full === standard ? best.full : await test(best.settings, () => true);
+    goOn();
+    found.tried = await othersTried(league, settings);
+    found.result = { settings: best.settings, defaults, ...optimal.settle(full, current, standard, inside, found.tried) };
+    await save();
+    await tidy(league).catch(problem => console.warn("tidy", problem));
+  } finally {
+    if (training === crew) training = null;
+    crew.stop(new Error("Stopped."));
+  }
+}
+
+/** The last search, finished or not, or null. */
+async function best(league) {
+  const found = await store.getOr("settings", "best-" + league), text = learn.describe[league];
+  if (!found?.trials.length) return null;
+  const name = ([season, week]) => `${season} ${LEAGUES[league].weekName(season, week)}`, { settings } = await settingsOf(league), now = await currentWeek(league);
+  const current = league === "college" ? { ...settings, first_season: college.firstSeason(settings, now.season) } : settings;
+  const top = found.trials.reduce((low, trial) => (trial.error < low.error ? trial : low)), chosen = found.result?.settings || top.settings;
+  return {
+    ...found, span: `${name(found.from)} to ${name(found.to)}`, chosen, text: text(chosen), corrected: await stampOf(league, found.years, found.through) !== found.stamp, current_text: text(found.settings), changed: !learn.sameSettings(found.settings, current),
+    default_text: found.result && text(found.result.defaults), top: top.error,
+  };
+}
+
+function clean(league, wanted) {
   const clean = {};
   for (const [name, [low, high, whole]] of Object.entries(LIMITS[league])) {
     const value = Number(wanted[name]);
     if (!(value >= low && value <= high) || (whole && !Number.isInteger(value))) throw new Error("That setting is out of range.");
     clean[name] = value;
   }
-  await store.put("settings", league, clean);
+  return clean;
 }
+const saveSettings = (league, wanted) => store.put("settings", league, clean(league, wanted));
 
 // ---------------------------------------------------------------- questions from the page
 
@@ -398,13 +654,13 @@ const ready = (async () => {
   await engine.start(await (await fetch("../stockpig.wasm")).arrayBuffer());
   packed = await (await fetch("../pack/index.json")).json();
 })();
-const ANSWERS = { report, refresh, estimate, train, stop, saveSettings };
+const ANSWERS = { report, refresh, estimate, train, stop, saveSettings, backtest, trials, forgetTrials, estimateSearch, optimize, best };
 
 onmessage = async ({ data: { id, name, args, broken, why } }) => {
   if (broken) return hired.get(broken)?.(why);
   try {
     await ready;
-    const tell = (done, total) => postMessage({ id, progress: [done, total] });
+    const tell = (...progress) => postMessage({ id, progress });
     postMessage({ id, result: await ANSWERS[name](...args, tell) });
   } catch (error) {
     if (error.message !== "Stopped.") console.warn(name, error);

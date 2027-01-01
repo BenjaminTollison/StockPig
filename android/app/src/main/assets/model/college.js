@@ -278,6 +278,22 @@ export function lessons(p) {
   return { rules: RULES, rows: p.rows, final: lesson(p.rows), weeks };
 }
 
+/** The tested weeks' games in date order, those with both teams' predictions. */
+export function testedGames(p, lesson, answers) {
+  const games = new Map();
+  lesson.weeks.forEach((week, i) => {
+    const plain = mean(week.y);
+    week.rows.forEach(({ game, home, shown }, k) => {
+      if (!games.has(game.id)) games.set(game.id, {
+        id: game.id, season: game.season, week: game.week, shown, even: game.neutral && game.week > PICKEM.last_week,
+        expected: [null, null], score: game.score, average: [plain, plain], line: null,
+      });
+      games.get(game.id).expected[home ? 0 : 1] = answers[i][k];
+    });
+  });
+  return [...games.values()].filter(game => !game.expected.includes(null));
+}
+
 /** Everything learned: what Train saves. `answers` has one array per week of `lesson.weeks`. */
 export function learned(p, lesson, forest, answers) {
   const tested = lesson.weeks.flatMap((week, i) => {

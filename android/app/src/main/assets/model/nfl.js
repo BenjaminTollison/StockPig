@@ -207,8 +207,8 @@ export function lessons(p) {
   };
 }
 
-/** Everything learned: what Train saves. `answers` has one array per week of `lesson.weeks`. */
-export function learned(p, lesson, forest, answers) {
+/** The tested weeks' games in date order. `answers` has one array per week of `lesson.weeks`. */
+export function testedGames(p, lesson, answers) {
   const expected = new Map(), average = new Map();
   lesson.weeks.forEach((week, i) => {
     const plain = mean(week.y);
@@ -220,12 +220,18 @@ export function learned(p, lesson, forest, answers) {
     const [home, away] = [expected.get(2 * g), expected.get(2 * g + 1)], [homeScore, awayScore] = [p.points[2 * g], p.points[2 * g + 1]];
     const spread = number(game.spread_line), total = number(game.total_line);
     tested.push({
-      id: game.game_id, season: game.season, week: game.week, expected: [home, away], score: [homeScore, awayScore],
+      id: game.game_id, season: game.season, week: game.week, shown: true, even: game.location === "Neutral" && game.game_type !== "REG", expected: [home, away], score: [homeScore, awayScore],
       average: [average.get(2 * g), average.get(2 * g + 1)],
       line: Number.isNaN(spread + total) ? null : [(total + spread) / 2, (total - spread) / 2],
       error: [homeScore - home, awayScore - away],
     });
   });
+  return tested;
+}
+
+/** Everything learned: what Train saves. */
+export function learned(p, lesson, forest, answers) {
+  const tested = testedGames(p, lesson, answers);
   // What was predicted for past weeks, and how many errors were known by then.
   const orders = tested.map(game => orderOf(game.season, game.week)), said = {};
   tested.forEach((game, i) => { said[game.id] = [...game.expected, orders.indexOf(orders[i])]; });

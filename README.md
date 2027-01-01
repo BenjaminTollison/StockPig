@@ -188,6 +188,11 @@ after a restart. A page says when its model was trained and what has changed sin
 results, corrected scores or different settings. A model is never used for a week whose
 results it has already seen, so an earlier week needs its own.
 
+The phone app's Settings can also backtest other settings: it predicts the same past games with
+them and compares the errors, without touching the model. `backtest.py` is the reference for
+those figures. Optimize searches for the settings with the smallest error in a chosen time frame,
+with a Gaussian process and expected improvement; `optimize.py` is its reference.
+
 ## Tests
 
 ```bash

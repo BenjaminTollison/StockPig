@@ -25,9 +25,10 @@ if (asked.trees) lesson.rules = { ...lesson.rules, trees: asked.trees };
 const run = await timed("train", () => train(lesson, new Map(), { grow: async job => engine.grow(job), keep() {}, progress() {}, workers: 1 }));
 const made = await timed("sum up", () => model.learned(p, lesson, run.forest, run.answers));
 const pairs = asked.league === "nfl" ? nfl.pairings(games, sums, asked.season, asked.week, asked.settings) : college.pairings(p);
+const tested_games = model.testedGames(p, lesson, run.answers);
 const { trees, ...rest } = made;
 process.stdout.write(JSON.stringify({
-  ...rest, clock, nodes: trees.number.length, x: Array.from(lesson.final.x), y: Array.from(lesson.final.y), weeks: lesson.weeks.length,
+  ...rest, tested_games, clock, nodes: trees.number.length, x: Array.from(lesson.final.x), y: Array.from(lesson.final.y), weeks: lesson.weeks.length,
   games: model.comingGames(p, trees), results: model.results(p), through: model.through(p), default_week: asked.league === "nfl" ? nfl.defaultWeek(games, asked.season) : null,
   ranking: orderTeams(pairs, engine.predict(made.trees, pairs.x, pairs.width)), described: describe(pairs.stats, model.COUNTS),
 }));

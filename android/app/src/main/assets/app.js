@@ -402,33 +402,57 @@ function reliabilityFigure(rows) {
 const seconds = n => n < 90 ? plural(Math.max(1, Math.round(n)), "second") : `${Math.round(n / 60)} minutes`;
 
 /** Says how long it will take first, and asks before a long run. */
-async function train(name, sure = false) {
-  const now = state[name];
+/** What the page says around each kind of run. */
+const RUNS = {
+  train: {
+    unit: "forest", offer: (weeks, takes) => `This will take about ${seconds(takes)} on this phone: a new forest, and one for each of ${plural(weeks, "past week")} to test it honestly. The next training is quick, because tested weeks are kept.`,
+    done: took => `Trained in ${seconds(took)}.`, stopped: "Training stopped. The model in use hasn't changed, and the weeks already tested are kept.",
+    failed: why => `Training stopped: ${why} The model in use hasn't changed.`,
+  },
+  backtest: {
+    unit: "past week", offer: (weeks, takes) => `This will take about ${seconds(takes)} on this phone: one forest for each of ${plural(weeks, "past week")}. Tested weeks are kept, also for training with these settings.`,
+    done: took => `Tested in ${seconds(took)}. The results are below.`, stopped: "The backtest stopped. The weeks already tested are kept, so it carries on from there next time.",
+    failed: why => `The backtest stopped: ${why}`,
+  },
+  optimize: {
+    estimate: "estimateSearch", offer: (trials, takes) => `This will take about ${seconds(takes)} on this phone: ${plural(trials, "trial")}, then the best ones again in full. Seasons that aren't on the phone yet are downloaded first. Tested weeks are kept.`,
+    says: (now, total, { trial, trials, best, left }) => `${trial < trials ? `Trial ${trial + 1} of ${trials}` : "Testing the best ones in full"}.${best ? ` Best so far: ${fixed(best.error, 2)} points off with ${best.text}.` : ""}${left ? ` About ${seconds(left)} left.` : ""}`,
+    done: took => `Searched in ${seconds(took)}. The result is below.`, stopped: (now, since) => now.best?.at >= since ? "The search stopped. The best settings found so far are below, and the same search carries on from there." : `The search stopped before it found anything new.${now.best ? " Below is the earlier search." : ""}`,
+    failed: why => `The search stopped: ${why}`,
+  },
+};
+const train = (name, sure = false) => begin(name, "train", null, sure);
+
+/** Trains, or tests trial settings. A long run asks first. */
+async function begin(name, kind, wanted = null, sure = false) {
+  const now = state[name], words = RUNS[kind];
   if (Object.values(state).some(other => other.run)) { now.said = "A training run is already under way."; return draw(); }
+  const since = Date.now();
   now.said = null; now.offer = null;
-  const estimating = now.run = { text: "Working out how long this takes\u2026", done: 0, total: 0 };
+  const estimating = now.run = { kind, text: "Working out how long this takes\u2026", done: 0, total: 0 };
   draw();
   try {
-    const { weeks, seconds: takes } = await ask("estimate", [name]);
+    const { weeks, seconds: takes } = await ask(words.estimate || "estimate", [name, wanted]);
     // The worker had nothing to stop yet.
     if (estimating.stopped) throw new Error("Stopped.");
     if (!sure && takes > LONG_RUN) {
-      now.offer = { weeks, takes }; now.run = null;
+      now.offer = { text: words.offer(weeks, takes), start: () => begin(name, kind, wanted, true) }; now.run = null;
       return draw();
     }
     phone?.busy(true);
     const began = performance.now();
-    await ask("train", [name], (done, total) => {
+    await ask(kind, wanted ? [name, wanted] : [name], (done, total, info) => {
       const left = done > 1 ? (performance.now() - began) / 1000 / done * (total - done) : null;
-      now.run = { done, total, text: `${done} of ${plural(total, "forest")} grown${left ? `, about ${seconds(left)} left` : ""}` };
+      now.run = { kind, done, total, text: words.says ? words.says(done, total, info) : `${done} of ${plural(total, words.unit)} ${kind === "train" ? "grown" : "tested"}${left ? `, about ${seconds(left)} left` : ""}` };
       showRun(name, now.run);
     });
     const took = (performance.now() - began) / 1000;
-    await load(name);
-    now.said = `Trained in ${seconds(took)}.`;
+    if (kind === "train") await load(name); else await loadTrials(name);
+    now.said = words.done(took);
   } catch (error) {
-    now.said = error.message === "Stopped." ? "Training stopped. The model in use hasn't changed, and the weeks already tested are kept."
-      : `Training stopped: ${error.message} The model in use hasn't changed.`;
+    // A stopped search has something to show too.
+    if (kind !== "train") await loadTrials(name);
+    now.said = error.message !== "Stopped." ? words.failed(error.message) : typeof words.stopped === "function" ? words.stopped(now, since) : words.stopped;
   } finally {
     now.run = null;
     phone?.busy(false);
@@ -436,7 +460,6 @@ async function train(name, sure = false) {
     draw();
   }
 }
-
 function showRun(name, run) {
   const text = document.getElementById("run-text-" + name), bar = document.getElementById("run-bar-" + name);
   if (text) text.textContent = run.text;
@@ -462,24 +485,173 @@ function trainingSettings(name, d) {
       await ask("saveSettings", [name, wanted]);
       Object.assign(now, { draft: null, offer: null, said: "Saved. Press Train to use these settings." });
       await load(name);
+      await loadTrials(name);
       refresh(name);
     } catch (error) { now.said = error.message; draw(); }
   };
   return h("details", { open: now.settingsOpen, ontoggle: e => { now.settingsOpen = e.target.open; } },
     h("summary", null, "Training settings"),
     h("div.choices", null,
-      FIELDS[name].map(([key, label, min, max, step, help]) => h("label", null, label,
-        h("input", { type: "number", inputmode: "decimal", min, max, step, value: draft[key], oninput: e => { now.draft = { ...(now.draft || d.settings), [key]: e.target.value }; } }),
-        h("span.small", null, `${help} From ${min} to ${max === 2100 ? "last season" : max}.`))),
+      settingFields(name, draft, (key, value) => { now.draft = { ...(now.draft || d.settings), [key]: value }; }, true),
       h("p.small", null, "Saving doesn't train. Used teams, the goal week and the pick'em settings never need training."),
       h("div.row", null, h("button.button", { onclick: () => save(now.draft || d.settings) }, "Save"),
         h("button.button", { onclick: () => save(d.defaults) }, "Back to the defaults"))));
 }
 
 /** One line on every page: the model it uses, and when something needs doing, a way to that league's settings. */
+const settingFields = (name, values, change, explain) => FIELDS[name].map(([key, label, min, max, step, help]) => h("label", null, label,
+  h("input", { type: "number", inputmode: "decimal", min, max, step, value: values[key], oninput: e => change(key, e.target.value) }),
+  explain && h("span.small", null, `${help} From ${min} to ${max === 2100 ? "last season" : max}.`)));
+
+// ---------------------------------------------------------------- trying out settings
+
+/** The kept trials, once Settings has been opened. */
+async function loadTrials(name) {
+  try { [state[name].trials, state[name].best] = await Promise.all([ask("trials", [name]), ask("best", [name])]); } catch (error) { console.warn("trials", error); }
+}
+const VERDICTS = {
+  current: () => "These are the current settings.",
+  same: () => "No clear difference: chance alone can explain it, so there is no reason to change your settings.",
+  worse: () => "Worse than the current settings, by more than chance explains.",
+  better: check => `Better than the current settings by more than chance explains, and it held up in ${check}.`,
+  unconfirmed: check => `Better in the earlier seasons, but not in ${check}, which had no part in the comparison. That is how luck looks.`,
+  unknown: () => "There are too few games or weeks to tell a real difference from chance.",
+};
+/** A change with its uncertainty. Below zero is fewer points off. */
+
+/** Fills the settings in. Saving and training stay with the person. */
+const useThese = (name, settings) => h("button.button", { onclick: () => {
+  Object.assign(state[name], { draft: { ...settings }, settingsOpen: true, said: "Filled in under Training settings. Save them, then press Train to use them." });
+  draw();
+  document.getElementById("settings-" + name)?.scrollIntoView({ block: "start" });
+} }, "Use these settings");
+
+const BEST = {
+  current: () => "The search found nothing better than your current settings.",
+  same: () => "The gain is within what chance alone can do, so there is no reason to change your settings.",
+  few: () => "The time frame has too few weeks to tell a real gain from chance, so there is no reason yet to change your settings.",
+  unchecked: () => "The gain is more than chance explains, but there are too few other games to check it on.",
+  better: () => "The gain is more than chance explains, and the settings are also better on the other weeks.",
+  lucky: () => "The gain is more than chance explains, but it is gone on the other weeks. That is how luck looks, so there is no reason to change your settings.",
+};
+
+/** The weeks a search judges settings on. */
+function frameOf(name, d) {
+  const weeks = [...d.past_weeks].sort((a, b) => a[0] - b[0] || a[1] - b[1]).filter(([season]) => season >= d.season - 2), now = state[name];
+  const wanted = now.frame ||= { kind: "this", from: null, to: null, budget: 20, earlier: false };
+  const year = wanted.kind === "last" ? d.season - 1 : d.season, those = weeks.filter(([season]) => season === year), key = week => week && week[0] + "|" + week[1];
+  const pick = (chosen, other) => weeks.find(week => key(week) === chosen) || other;
+  const [from, to] = wanted.kind === "weeks" ? [pick(wanted.from, those[0] || weeks[0]), pick(wanted.to, weeks.at(-1))] : [those[0], those.at(-1)];
+  return { weeks, wanted, from, to, key };
+}
+
+function optimizeBox(name, d) {
+  const now = state[name], { weeks, wanted, from, to, key } = frameOf(name, d), busy = Object.values(state).some(other => other.run);
+  const select = (label, value, options, change) => h("label", null, label, h("select", { onchange: e => { change(e.target.value); draw(); } }, options.map(([each, text]) => h("option", { value: each, selected: each === value }, text))));
+  const named = weeks.map(week => [key(week), `${week[0]} ${week[2]}`]), ready = from && to && weeks.indexOf(from) <= weeks.indexOf(to);
+  return h("details", { open: now.bestOpen, ontoggle: e => { now.bestOpen = e.target.open; } },
+    h("summary", null, "Optimize: find the best settings"),
+    h("p.small", null, "Looks for the training settings whose predictions were closest to the actual scores in a time frame, each week predicted from earlier games only. Your model and saved settings stay as they are."),
+    h("div.choices", null,
+      select("Time frame", wanted.kind, [["this", "This season"], ["last", "Last season"], ["weeks", "From week to week"]], value => { wanted.kind = value; }),
+      wanted.kind === "weeks" && h("div.row", null, select("From", key(from), named, value => { wanted.from = value; }), select("To", key(to), named, value => { wanted.to = value; })),
+      h("label", null, "Trials", h("input", { type: "number", inputmode: "numeric", min: 8, max: 30, step: 1, value: wanted.budget, oninput: e => { wanted.budget = e.target.value; } }),
+        h("span.small", null, "From 8 to 30. More trials take longer and seldom find much more.")),
+      name === "college" && h("label.choice", null, h("input", { type: "checkbox", checked: wanted.earlier, onchange: e => { wanted.earlier = e.target.checked; } }), "Also try learning from earlier seasons. Large downloads."),
+      !ready && h("p.small", null, from && to ? "The first week has to come before the last." : "No past weeks there yet."),
+      h("div.row", null, h("button.button", { disabled: busy || !ready, onclick: () => begin(name, "optimize", { from: from.slice(0, 2), to: to.slice(0, 2), budget: Number(wanted.budget), earlier: wanted.earlier }) }, "Optimize"))),
+    now.best && searchResult(name, now.best), searchMethod());
+}
+function searchResult(name, found) {
+  const { result, trials } = found, figure = searchFigure(found);
+  const row = (text, key) => h("tr", null, h("td", null, text), h("td.num", null, fixed(result.frame[key], 2)), result.rest && h("td.num", null, fixed(result.rest[key], 2)));
+  const gain = ({ change, margin }) => `${signed(change, 2)} \u00b1 ${fixed(margin, 2)}`, isBest = result && result.verdict === "current", plain = result && found.default_text === found.current_text;
+  return h("div", null,
+    h("p", null, h("b", null, result ? "Best settings found. " : "Best so far, from an unfinished search. "), `${found.text[0].toUpperCase()}${found.text.slice(1)}, for ${found.span}, after ${plural(trials.length, "trial")}.`),
+    result ? [
+      h("p", null, BEST[result.verdict]()),
+      h("div.scroll", null, h("table", null, h("caption", null, "Points off per team. Lower is better."),
+        h("thead", null, h("tr", null, h("th", null, "Settings"), h("th.num", null, "Time frame"), result.rest && h("th.num", null, "Other weeks"))),
+        h("tbody", null, !isBest && row("Best found", "best"), row(`Current${plain ? ", the defaults" : ""}: ${found.current_text}`, "current"), !plain && row(`Default: ${found.default_text}`, "standard"),
+          !isBest && h("tr", null, h("td", null, "Best against current"), h("td.num", null, gain(result.frame)), result.rest && h("td.num", null, gain(result.rest))),
+          h("tr", null, h("td", null, "Games"), h("td.num", null, String(result.frame.games)), result.rest && h("td.num", null, String(result.rest.games)))))),
+      h("p.small", null, `The error in the time frame flatters the best settings, because they were picked for being lowest there. ${result.rest ? "The other weeks weren't used to pick them, so they are a fairer check, though not a separate one: earlier games also train later predictions. " : ""}The \u00b1 is a 95% margin${isBest ? "" : `, widened in the time frame for the ${plural(found.tried, "other setting")} tried so far`}.`),
+    ] : h("p.small", null, `${fixed(found.top, 2)} points off in the quick test. It hasn't been compared in full yet: press Optimize again to finish.`),
+    found.corrected && h("p.small", null, "A past result was corrected since this search. Run it again for up-to-date figures."),
+    found.changed && h("p.small", null, "The saved settings changed since this search: \u201ccurrent\u201d means the ones from then."),
+    figure,
+    !isBest && h("div.row", null, useThese(name, found.chosen)));
+}
+/** The error of every trial, and the best so far. */
+function searchFigure({ trials, settings }) {
+  const W = 360, H = 190, left = 40, right = W - 8, high = 12, base = 150, errors = trials.map(trial => trial.error), now = errors[0];
+  const low = Math.min(...errors), span = Math.max(Math.max(...errors) - low, .02), x = i => left + 8 + (right - left - 16) * (trials.length > 1 ? i / (trials.length - 1) : .5), y = error => base - 8 - (base - high - 16) * (error - low) / span;
+  const svg = h("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Error of each of ${plural(trials.length, "trial")}: from ${fixed(now, 2)} with the current settings to ${fixed(low, 2)} at best` });
+  for (const error of [low, low + span / 2, low + span]) svg.append(h("line.grid", { x1: left, x2: right, y1: y(error), y2: y(error) }), h("text", { x: left - 5, y: y(error) + 4, "text-anchor": "end" }, fixed(error, 2)));
+  let least = Infinity, path = "";
+  errors.forEach((error, i) => { const before = least; least = Math.min(least, error); path += i ? `H${x(i)}${least < before ? `V${y(least)}` : ""}` : `M${x(0)} ${y(least)}`; });
+  svg.append(h("path.best", { d: path }), ...errors.map((error, i) => h("circle.trial", { cx: x(i), cy: y(error), r: 3.5 }, h("title", null, `Trial ${i + 1}: ${fixed(error, 3)}`))),
+    h("line.axis", { x1: left, x2: right, y1: base, y2: base }), h("text", { x: x(0), y: base + 16, "text-anchor": "middle" }, "1"), trials.length > 1 && h("text", { x: x(trials.length - 1), y: base + 16, "text-anchor": "middle" }, String(trials.length)) || "",
+    h("text", { x: right, y: H - 4, "text-anchor": "end" }, "trial"));
+  return h("figure", null, svg, h("figcaption", null, "Points off per team for each trial, in the quick test. The line is the best so far; trial 1 is the current settings."));
+}
+const searchMethod = () => h("details", null, h("summary", null, "How the search works"),
+  prose("p", "For settings $\\theta$, the error is the average miss over the $n$ games of the time frame. $\\Delta$ is a score minus its prediction, from earlier games only, for the home and the away team:"),
+  math("E(\\theta) = \\frac{1}{2n} \\sum_{g=1}^{n} \\left( |\\Delta^h_g(\\theta)| + |\\Delta^a_g(\\theta)| \\right)", true),
+  prose("p", "Testing settings is slow, so a Gaussian process stands in for $E$. It treats nearby settings as alike and allows for noise $\\varepsilon$:"),
+  math("E(\\theta_i) = f(\\theta_i) + \\varepsilon_i, \\quad f \\sim \\mathcal{GP}(m, k)", true),
+  math("k(\\theta, \\theta') = \\sigma^2 \\left( 1 + \\sqrt{5}\\, r + \\tfrac{5}{3} r^2 \\right) e^{-\\sqrt{5}\\, r}", true),
+  prose("p", "where $r$ is the distance between the settings, scaled for each setting. The first trials are the current settings, the defaults and a few spread over the whole range. Each next trial has the largest expected improvement on $f^*,$ the lowest error the process believes in so far:"),
+  math("\\mathrm{EI}(\\theta) = (f^* - \\mu)\\,\\Phi(z) + s\\,\\varphi(z)", true),
+  math("z = (f^* - \\mu) / s", true),
+  prose("p", "with $\\mu$ and $s$ the process's prediction and its uncertainty at $\\theta$. Only values the settings allow are tried. The search uses smaller forests; the best three are tested again at full size."));
+
+function backtestBox(name, d) {
+  const now = state[name], draft = now.trial || d.settings, found = now.trials, busy = Object.values(state).some(other => other.run);
+  const forget = async id => { await ask("forgetTrials", [name, id]); await loadTrials(name); draw(); };
+  return h("details", { open: now.trialOpen, ontoggle: e => { now.trialOpen = e.target.open; } },
+    h("summary", null, "Backtest: try settings on past games"),
+    h("p.small", null, "Predicts the past weeks again with the settings below, each week from earlier games only, and compares them with the current settings on the same games. Your model and saved settings stay as they are."),
+    h("div.choices", null, settingFields(name, draft, (key, value) => { now.trial = { ...(now.trial || d.settings), [key]: value }; }),
+      h("div.row", null, h("button.button", { disabled: busy, onclick: () => begin(name, "backtest", { ...(now.trial || d.settings) }) }, "Run backtest"))),
+    found?.trials.length ? trialResults(name, d, found, forget)
+      : found?.kept > found?.old && h("p.small", null, "The saved settings changed since these trials, or they share no games. Run a backtest to compare them with the current ones."),
+    found?.old > 0 && h("p.small", null, `${plural(found.old, "kept trial")} came before a past result was corrected, so ${found.old === 1 ? "it isn't" : "they aren't"} compared. Run ${found.old === 1 ? "it" : "them"} again to include ${found.old === 1 ? "it" : "them"}.`),
+    found?.unreadable && h("p.small", null, "The phone couldn't read the earlier trials just now."),
+    (found?.kept > 0 || found?.unreadable) && h("button.link", { onclick: () => forget(null) }, "Clear all trials"));
+}
+
+function trialResults(name, d, found, forget) {
+  const { check, seasons, trials, average, line } = found, earlier = check === null ? [] : seasons.filter(season => season < check);
+  const span = earlier.length ? earlier.length > 1 ? `${earlier[0]} to ${earlier.at(-1)}` : String(earlier[0]) : null, later = seasons.at(-1) > check ? `${check} on` : String(check);
+  const columns = check === null ? [["all", "All games"]] : [...(span ? [["earlier", span]] : []), ["check", `${later} (check)`]], cell = (values, key) => (values[key] === undefined || values[key] === null ? "" : fixed(values[key], 2));
+  const order = [...trials].sort((a, b) => (span ? a.figures.earlier.off - b.figures.earlier.off : 0));
+  return h("div", null,
+    h("div.scroll", null, h("table", null, h("caption", null, `Points off per team on the ${plural(found.games, "game")} that every trial predicted. Lower is better.`),
+      h("thead", null, h("tr", null, h("th", null, "Settings"), columns.map(([, text]) => h("th.num", null, text)))),
+      h("tbody", null,
+        order.map(trial => h("tr", null, h("td", null, trial.text, trial.verdict === "current" && " (current)"), columns.map(([key]) => h("td.num", null, cell({ [key]: trial.figures[key]?.off }, key))))),
+        Object.values(line).some(value => value !== null) && h("tr", null, h("td", null, "Betting line"), columns.map(([key]) => h("td.num", null, cell(line, key)))),
+        h("tr", null, h("td", null, "League average"), columns.map(([key]) => h("td.num", null, cell(average, key))))))),
+    span && h("p.small", null, `Settings are compared on ${span}. ${later} is held back as a check, because the best of several trials is partly lucky on the games it was picked on. The more settings you try, the larger a difference has to be to count.`),
+    order.filter(trial => trial.verdict !== "current").map(trial => h("details", null, h("summary", null, trial.text), h("p", null, VERDICTS[trial.verdict](later)),
+      h("div.scroll", null, h("table", null,
+        h("thead", null, h("tr", null, ["Season", "Games", "Off", "Change", "Won", "Brier"].map((text, i) => h(i ? "th.num" : "th", null, text)))),
+        h("tbody", null, [...seasons, "all"].map(key => {
+          const f = trial.figures[key];
+          return h("tr", null, h("td", null, key === "all" ? "All" : String(key)),
+            [String(f.games), fixed(f.off, 2), [signed(f.change, 2), h("br"), "\u00b1 " + fixed(f.margin, 2)], `${Math.round(100 * f.right)}%`, fixed(f.brier, 3)].map(text => h("td.num", null, text)));
+        })))),
+      h("p.small", null, `Off: points off per team. Change: that compared with the current settings, with its 95% margin, widened for the ${plural(found.tried, "other setting")} tried on these games so far; n/a means too few weeks. Won: how often the likelier team won. The Brier score judges the win chances; lower is better.`),
+      h("div.row", null,
+        useThese(name, trial.settings),
+        h("button.button", { onclick: () => forget(trial.id) }, "Remove")))));
+}
+
 function modelLine(d) {
   const r = d.record, run = state[league].run, link = text => h("button.link", { onclick: () => openSettings(league) }, text);
-  if (run) return h("p.note", null, `${r ? "A new model" : "The first model"} is being trained. `, link("See how far it is"));
+  // Trying out settings changes nothing here.
+  if (run?.kind === "train") return h("p.note", null, `${r ? "A new model" : "The first model"} is being trained. `, link("See how far it is"));
   if (!r) return h("p.note", null, `There is no model for ${d.postseason ? "the bowls and playoffs" : d.week_names[d.week]} yet, so there are no predictions. `, link("Train it in Settings"));
   if (d.old_method) return h("p.note", null, "The model now learns from every team's games. ", link("Train it in Settings"));
   if (!d.changes?.length) return h("p.small", null, `Uses the model trained ${day(r.trained_at, { dateStyle: "medium", timeStyle: "short" })}, on games through ${r.through}.`);
@@ -496,8 +668,8 @@ function modelBox(name, d) {
     h("button.button", { onclick: () => { now.run.stopped = true; showRun(name, { text: "Stopping\u2026" }); ask("stop"); } }, "Stop"),
     h("p.small", null, "You can read the other pages meanwhile. Keep the app open: finished weeks are saved if you stop."));
   const offer = now.offer && h("div.note", null,
-    h("p", null, `This will take about ${seconds(now.offer.takes)} on this phone: a new forest, and one for each of ${plural(now.offer.weeks, "past week")} to test it honestly. The next training is quick, because tested weeks are kept.`),
-    h("div.row", null, h("button.button.train", { disabled: !!other, onclick: () => train(name, true) }, "Start"), h("button.button.train", { onclick: () => { now.offer = null; draw(); } }, "Not now")));
+    h("p", null, now.offer.text),
+    h("div.row", null, h("button.button.train", { disabled: !!other, onclick: now.offer.start }, "Start"), h("button.button.train", { onclick: () => { now.offer = null; draw(); } }, "Not now")));
   return h("div", null,
     r ? h("p", null, h("b", null, "Model. "), `Trained ${day(r.trained_at, { dateStyle: "medium", timeStyle: "short" })} on ${r.line}.`,
       d.stats_through !== r.through && ` Team stats run through ${d.stats_through}.`)
@@ -507,9 +679,9 @@ function modelBox(name, d) {
     d.settings_lost && h("p.note", null, "The phone couldn't read your saved training settings just now, so the defaults are shown below. Saving would replace yours."),
     now.said && h("p.note", { role: "status" }, now.said),
     busy || offer || h("button.button.train", { disabled: !!other, onclick: () => train(name) }, "Train"),
-    !busy && other && h("p.small", null, `${LEAGUES[other]} is training now. This can start when it's done.`),
+    !busy && other && h("p.small", null, `${LEAGUES[other]} is training or testing now. This can start when it's done.`),
     r?.previous && comparison(r),
-    trainingSettings(name, d), checkedLine(name));
+    trainingSettings(name, d), backtestBox(name, d), optimizeBox(name, d), checkedLine(name));
 }
 
 const checkedLine = name => h("p.small", null, h("span", { id: "checked-" + name }, checkedText(name)), " Source: ", h("a", { href: SOURCES[name][1] }, SOURCES[name][0]), ".");
@@ -932,7 +1104,7 @@ function rankingsPage(d) {
   ];
 }
 
-const signed = x => (x > 0 ? "+" : "") + fixed(x, 1);
+const signed = (x, digits = 1) => (x > 0 ? "+" : "") + fixed(x, digits);
 
 function teamDetail(d, row) {
   const { columns, counts, rows } = d.rankings, of = rows.length;
@@ -977,6 +1149,7 @@ const jump = y => window.scrollTo({ top: y, behavior: "instant" });
 function openSettings(name = null) {
   if (!inSettings) leftAt = window.scrollY;
   inSettings = true; draw(); jump(0);
+  Promise.all(Object.keys(LEAGUES).map(loadTrials)).then(() => inSettings && draw());
   if (name) document.getElementById("settings-" + name)?.scrollIntoView({ block: "start", behavior: "instant" });
 }
 function closeSettings() { inSettings = false; draw(); jump(leftAt); }

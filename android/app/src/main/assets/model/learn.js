@@ -24,14 +24,14 @@ export async function plan(lesson, known) {
 /**
  * Grows the forests. `grow` runs one job somewhere and `known` maps fingerprints to answers.
  * `keep(name, answers)` is awaited after every finished week, so a stopped run carries on where it
- * was. `progress(done, total)` hears about each finished forest.
+ * was. `progress(done, total)` hears about each finished forest. `final: false` only tests the past weeks.
  */
-export async function train(lesson, known, { grow, keep, progress, workers = 2 }) {
+export async function train(lesson, known, { grow, keep, progress, workers = 2, final = true }) {
   const { names, fresh } = await plan(lesson, known);
-  const total = fresh.length + 1;
+  const total = fresh.length + final;
   let done = 0, forest = null;
   const jobs = [
-    async () => { forest = await grow({ ...lesson.final, asked: new Float64Array(0), rules: lesson.rules, keep: true }); },
+    ...(final ? [async () => { forest = await grow({ ...lesson.final, asked: new Float64Array(0), rules: lesson.rules, keep: true }); }] : []),
     ...fresh.map(i => async () => {
       const { x, y, asked } = lesson.weeks[i], answers = (await grow({ x, y, asked, rules: lesson.rules })).predicted;
       known.set(names[i], answers);

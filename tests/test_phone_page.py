@@ -236,6 +236,43 @@ class PhonePageTests(unittest.TestCase):
     def test_one_training_at_a_time(self):
         self.assertEqual(self.results["waiting"], [True, True, True, True, False])
 
+    def test_trying_out_settings(self):
+        offer, found, filled, cleared = self.results["trials"]
+        self.assertIn("This will take about 80 seconds on this phone: one forest for each of 120 past weeks.", offer)
+        self.assertIn("Points off per team on the 400 games that every trial predicted.", found)
+        self.assertRegex(found, r"20 games back 7\.30 7\.70 10 games back 7\.49 7\.50 24 games back \(current\) 7\.50 7\.60 Betting line 7\.20 League average 7\.90 7\.80")
+        self.assertIn("2026 is held back as a check", found)
+        self.assertIn("Better in the earlier seasons, but not in 2026", found)
+        self.assertIn("No clear difference: chance alone can explain it, so there is no reason to change your settings.", found)
+        self.assertIn("widened for the 7 other settings tried", found)
+        self.assertIn("1 kept trial came before a past result was corrected, so it isn't compared.", found)
+        self.assertIn("\u22120.20 \u00b1 0.10", found)
+        self.assertIn("Save them, then press Train", filled)
+        self.assertNotIn("20 games back", cleared)
+        # Nothing was trained or saved.
+        wanted = {"history_games": 24, "half_life_games": 6, "train_seasons": 3}
+        self.assertEqual(self.results["trial_questions"], [
+            ["estimate", "nfl", wanted], ["estimate", "nfl", wanted], ["backtest", "nfl", wanted], ["forgetTrials", "nfl", None],
+        ])
+
+    def test_searching_for_the_best_settings(self):
+        unfinished, offer, found = self.results["search"]
+        self.assertIn("Best so far, from an unfinished search.", unfinished)
+        self.assertIn("press Optimize again to finish", unfinished)
+        self.assertIn("about 80 seconds on this phone: 20 trials", offer)
+        self.assertIn("Best settings found. 16 games back, for 2026 Week 1 to 2026 Week 16, after 3 trials.", found)
+        self.assertIn("within what chance alone can do, so there is no reason to change your settings", found)
+        self.assertRegex(found, r"Best found 7\.52 7\.50 Current, the defaults: 24 games back 7\.60 7\.49")
+        self.assertIn("\u22120.08 \u00b1 0.10", found)
+        self.assertIn("flatters the best settings", found)
+        self.assertIn("Trial 4 of 20. Best so far: 7.51 points off with 16 games back. About 42 seconds left.", self.results["search_progress"])
+        self.assertNotIn("is being trained", self.results["search_page"])
+        # Nothing was trained or saved.
+        names = [name for name, *_ in self.results["search_questions"]]
+        self.assertEqual(names, ["estimateSearch", "estimateSearch", "optimize"])
+        wanted = self.results["search_questions"][-1][2]
+        self.assertEqual((wanted["budget"], wanted["earlier"], wanted["from"][0]), (20, False, wanted["to"][0]))
+
     def test_a_long_run_says_how_long_and_waits_for_a_yes(self):
         text, runs = self.results["offer"]
         self.assertIn("This will take about 80 seconds on this phone", text)

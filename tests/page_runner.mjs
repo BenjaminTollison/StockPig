@@ -182,11 +182,64 @@ const both = await open({ ...usual, train: () => new Promise(done => { finish = 
 await both.gear();
 await both.press("Train");
 const trainButton = () => both.all(e => e.tag === "button" && e.textContent.trim() === "Train").at(-1).attributes;
-results.waiting = ["disabled" in trainButton(), both.text().includes("NFL is training now"), !(await both.gear()).includes("NFL is training now"), both.text().includes("A new model is being trained")];
+results.waiting = ["disabled" in trainButton(), both.text().includes("NFL is training or testing now"), !(await both.gear()).includes("NFL is training or testing now"), both.text().includes("A new model is being trained")];
 await both.gear();
 finish({ seconds: 2 });
 await settled();
 results.waiting.push("disabled" in trainButton());
+
+// Trying out settings: one trial, asked about first, then shown beside the current settings.
+const trial_figures = (off, change, margin) => ({ games: 200, off, right: .6, brier: .22, change, margin });
+const trial_row = (text, verdict, ...rows) => ({ id: text, text, verdict, settings: { ...file.nfl.settings, history_games: 20 }, figures: Object.fromEntries(["earlier", "check", "all", "2025", "2026"].map((key, i) => [key, trial_figures(...rows[Number(i === 1 || i === 4)])])) });
+let tried = { trials: [], kept: 0 };
+const bench = await open({
+  ...usual, estimate: { weeks: 120, seconds: 80 }, trials: league => (league === "nfl" ? tried : { trials: [], kept: 0 }),
+  backtest: () => {
+    tried = {
+      check: 2026, seasons: [2025, 2026], games: 400, tried: 7, kept: 3, old: 1, average: { earlier: 7.9, check: 7.8 }, line: { earlier: 7.2, check: null },
+      trials: [trial_row("24 games back", "current", [7.5, 0, 0], [7.6, 0, 0]), trial_row("20 games back", "unconfirmed", [7.3, -.2, .1], [7.7, .1, .2]), trial_row("10 games back", "same", [7.49, -.01, .1], [7.5, -.1, .2])],
+    };
+    return null;
+  },
+  forgetTrials: () => { tried = { trials: [], kept: 0 }; return null; },
+}, now);
+await bench.gear();
+await bench.press("Run backtest");
+results.trials = [bench.text()];
+await bench.press("Start");
+results.trials.push(bench.text());
+await bench.press("Use these settings");
+results.trials.push(bench.text());
+await bench.press("Clear all trials");
+results.trials.push(bench.text());
+results.trial_questions = bench.questions.filter(([name]) => ["estimate", "backtest", "train", "saveSettings", "forgetTrials"].includes(name));
+
+// Searching for the best settings: an unfinished search, then the finished one.
+const searched = (verdict, rest) => ({
+  from: [2026, 1], to: [2026, 16], span: "2026 Week 1 to 2026 Week 16", settings: file.nfl.settings, chosen: { ...file.nfl.settings, history_games: 16 }, changed: false, top: 7.51,
+  text: "16 games back", current_text: "24 games back", default_text: "24 games back", trials: [7.6, 7.7, 7.51].map(error => ({ settings: file.nfl.settings, error })),
+  tried: 3, result: verdict && { verdict, frame: { games: 240, best: 7.52, current: 7.6, standard: 7.6, change: -.08, margin: .1 }, rest },
+});
+let hunted = searched(null);
+const hunt = await open({
+  ...usual, estimateSearch: { weeks: 20, seconds: 80 }, best: league => (league === "nfl" ? hunted : null),
+  optimize: async (league, heard) => {
+    heard(4, 20, { trial: 3, trials: 20, best: { text: "16 games back", error: 7.512 }, left: 42 });
+    await settled();
+    results.search_progress = hunt.text();
+    results.search_page = await hunt.gear();
+    await hunt.gear();
+    hunted = searched("same", { games: 530, best: 7.5, current: 7.49, standard: 7.49, change: .01, margin: .04 });
+    return null;
+  },
+}, now);
+results.search = [await hunt.gear()];
+await hunt.press("Optimize");
+results.search.push(hunt.text());
+await hunt.press("Start");
+for (let i = 0; i < 9; i++) await settled();
+results.search.push(hunt.text());
+results.search_questions = hunt.questions.filter(([name]) => ["estimate", "estimateSearch", "optimize", "train", "saveSettings"].includes(name));
 
 // Reads of what the phone keeps can fail: always, for a piece damaged when the power went, or for a moment.
 const later = answer => { const request = {}; setTimeout(() => answer(request)); return request; };

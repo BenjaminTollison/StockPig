@@ -132,6 +132,13 @@ class PhoneModelTests(unittest.TestCase):
                 self.close(found["y"], rows["actual_points"])
                 self.close(found["x"], rows[predictor.FEATURE_COLUMNS].to_numpy(float).ravel())
                 self.assertEqual(found["nodes"], sum(tree.tree_.node_count for tree in bundle.model.estimators_))
+                # What a backtest compares: every tested game, as the desktop predicted it.
+                tested = bundle.validation_results.pivot(index="game_id", columns="home_side", values="predicted_points").dropna()
+                self.assertEqual([game["id"] for game in found["tested_games"]], sorted(
+                    tested.index, key=[game["id"] for game in found["tested_games"]].index))
+                self.close([game["expected"] for game in found["tested_games"]], tested.loc[[game["id"] for game in found["tested_games"]]].to_numpy()[:, ::-1])
+                self.assertEqual({game["id"] for game in found["tested_games"] if game["shown"]},
+                                 set(bundle.validation_results.loc[bundle.validation_results["shown"], "game_id"]))
                 self.close(sorted(found["errors"]), sorted(bundle.paired_residuals[["home_residual", "away_residual"]].to_numpy().tolist()))
                 self.close([found["accuracy"][0][name] for name in ("MAE", "RMSE", "R²")], [bundle.mae, bundle.rmse, bundle.r2])
                 shares = dict(zip(predictor.FEATURE_LABELS.values(), bundle.model.feature_importances_))
