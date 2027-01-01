@@ -25,8 +25,8 @@ import java.util.regex.Pattern;
 
 /**
  * The published files, and only those: the page names a file, never an address. Each file is asked
- * about at most every five minutes (ESPN's polls every hour), and a server that refuses is left
- * alone for longer each time. The page downloads just the parts of a file it needs.
+ * about at most every five minutes (ESPN's polls every hour), or once a minute when the person
+ * presses the button, and a server that refuses is left alone for longer each time. The page downloads just the parts of a file it needs.
  */
 final class Remote {
     private static final long MINUTE = 60_000L;
@@ -83,8 +83,9 @@ final class Remote {
         if (path.size() != 3) return Answer.refused(404);
         String file = path.get(1), address = address(file);
         if (address == null) return Answer.refused(404);
+        boolean pressed = "1".equals(asked.getQueryParameter("pressed"));
         switch (path.get(2)) {
-            case "check": return check(file, address, onScreen);
+            case "check": return check(file, address, onScreen, pressed);
             case "bytes": return bytes(file, address, asked);
             case "json": return poll(file, address, onScreen);
             default: return Answer.refused(404);
@@ -110,9 +111,9 @@ final class Remote {
     // ------------------------------------------------------------ the three questions
 
     /** The published version and size of a file, or why it wasn't asked for. */
-    private Answer check(String file, String address, boolean onScreen) {
-        if (!onScreen || !due(file, address)) {
-            return Answer.json("state", "wait", "checked", notes.getLong("checked-" + file, 0), "problem", notes.getString("problem-" + file, ""));
+    private Answer check(String file, String address, boolean onScreen, boolean pressed) {
+        if (!onScreen || !due(file, address, pressed)) {
+            return Answer.json("state", "wait", "until", held(address) ? notes.getLong("hold-" + server(address), 0) : 0, "checked", notes.getLong("checked-" + file, 0), "problem", notes.getString("problem-" + file, ""));
         }
         begin(file, CHECK_MS);
         HttpURLConnection connection = null;
@@ -132,7 +133,7 @@ final class Remote {
             done(file);
             return Answer.json("state", "ok", "etag", etag, "size", size, "checked", System.currentTimeMillis());
         } catch (IOException | NumberFormatException e) {
-            return Answer.json("state", "failed", "checked", notes.getLong("checked-" + file, 0), "problem", failed(file, e));
+            return Answer.json("state", "failed", "checked", notes.getLong("checked-" + file, 0), "problem", failed(file, address, e));
         } finally {
             if (connection != null) connection.disconnect();
         }
@@ -166,7 +167,8 @@ final class Remote {
 
     private Answer poll(String file, String address, boolean onScreen) {
         if (!POLLS.matcher(file).matches()) return Answer.refused(404);
-        if (!onScreen || !due(file, address)) return Answer.refused(503);
+        // The button looks for results. The polls keep their hour.
+        if (!onScreen || !due(file, address, false)) return Answer.refused(503);
         begin(file, POLL_MS);
         HttpURLConnection connection = null;
         try {
@@ -177,7 +179,7 @@ final class Remote {
             done(file);
             return new Answer(200, "application/json", body);
         } catch (IOException e) {
-            failed(file, e);
+            failed(file, address, e);
             return Answer.refused(502);
         } finally {
             if (connection != null) connection.disconnect();
@@ -187,16 +189,13 @@ final class Remote {
     // ------------------------------------------------------------ limits
 
     /** Waits are kept per file, and per server once it has refused. They outlast the app. */
-    private boolean due(String file, String address) {
-        return !waiting("next-" + file) && !held(address);
+    private boolean due(String file, String address, boolean pressed) {
+        return Backoff.mayAsk(notes.getLong("next-" + file, 0), notes.getLong("soon-" + file, 0),
+                notes.getLong("hold-" + server(address), 0), System.currentTimeMillis(), pressed);
     }
 
     private boolean held(String address) {
-        return waiting("hold-" + server(address));
-    }
-
-    private boolean waiting(String note) {
-        return Backoff.ahead(notes.getLong(note, 0), System.currentTimeMillis());
+        return Backoff.ahead(notes.getLong("hold-" + server(address), 0), System.currentTimeMillis());
     }
 
     private static String server(String address) {
@@ -205,20 +204,26 @@ final class Remote {
 
     /** Counted before asking, so a crash can't cause a quick retry. */
     private void begin(String file, long wait) {
-        notes.edit().putLong("next-" + file, System.currentTimeMillis() + wait).apply();
+        long now = System.currentTimeMillis();
+        notes.edit().putLong("next-" + file, now + wait).putLong("soon-" + file, now + MINUTE).apply();
     }
 
     private void done(String file) {
         notes.edit().putLong("checked-" + file, System.currentTimeMillis()).remove("problem-" + file).apply();
     }
 
-    private String failed(String file, Exception e) {
+    private String failed(String file, String address, Exception e) {
         SharedPreferences.Editor change = notes.edit();
-        String said = e instanceof UnknownHostException ? "no connection" : String.valueOf(e.getMessage());
-        // Nothing reached the server, so it can be tried again soon.
-        if (e instanceof UnknownHostException) change.putLong("next-" + file, System.currentTimeMillis() + MINUTE / 2);
+        String said = e instanceof UnknownHostException ? "no connection" : said(e);
+        // Nothing reached the server, so it can be tried again soon. Not when it was found and only the
+        // place it sent us on to wasn't.
+        if (e instanceof UnknownHostException && said(e).contains(Uri.parse(address).getHost())) change.putLong("next-" + file, System.currentTimeMillis() + MINUTE / 2).remove("soon-" + file);
         change.putString("problem-" + file, said).apply();
         return said;
+    }
+
+    private static String said(Exception e) {
+        return String.valueOf(e.getMessage());
     }
 
     /** Leaves the whole server alone after it says no, for twice as long each time. */

@@ -90,6 +90,9 @@ tr.chosen td { background: var(--wash); }
 .pages button { all: unset; cursor: pointer; min-height: 2.75rem; display: flex; align-items: center; color: var(--link); }
 .pages button[aria-selected="true"] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
 .pages button:focus-visible { outline: 2px solid var(--home); }
+/* When the results were checked, and the button to check now. */
+.fresh { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .2rem .9rem; margin-top: .5rem; }
+.fresh .button { min-height: 2.75rem; padding: .2rem 1rem; }
 .chips { display: flex; flex-wrap: wrap; gap: .4rem; }
 .chips button {
   font: inherit; font-size: .95rem; min-width: 3.1rem; min-height: 2.6rem; padding: 0 .5rem;

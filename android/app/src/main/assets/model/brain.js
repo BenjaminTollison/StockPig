@@ -139,16 +139,17 @@ async function settingsOf(league) {
 
 let reader = null;
 let refreshing = Promise.resolve();
-/** Looks for newer files. The app itself limits how often each one is really asked about. */
-function refresh(league) {
-  const turn = refreshing.then(() => refreshNow(league));
+/** Looks for newer files. The app itself limits how often each one is really asked about. `pressed`: the person asked. */
+function refresh(league, pressed = false) {
+  const turn = refreshing.then(() => refreshNow(league, pressed === true));
   refreshing = turn.catch(() => {});
   return turn;
 }
 
-async function refreshNow(league) {
-  const { settings } = await settingsOf(league);
-  const said = { changed: false, problem: null, checked: 0 };
+async function refreshNow(league, pressed) {
+  const { settings } = await settingsOf(league), finals = await finalsOf(league);
+  // `asked` counts this season's files that a server was really asked about; `until` is when a server that refused may be asked again.
+  const said = { changed: false, problem: null, checked: 0, pressed, asked: 0, until: 0, results: 0 };
   // College games come first: they say which season is on.
   const first = league === "nfl" ? "nfl-games" : `college-games-${seasonNow()}`;
   await update(league, first, false, said);
@@ -158,7 +159,13 @@ async function refreshNow(league) {
   }
   for (const key of wanted) if (key !== first) await update(league, key, !key.endsWith(String(season)), said);
   if (league === "college") await updatePolls(season, (await currentWeek(league)).week, said);
+  said.results = Math.max(0, await finalsOf(league) - finals);
   return said;
+}
+/** How many of this season's shown games have a final score. */
+async function finalsOf(league) {
+  const season = await currentSeason(league), rows = (await rowsOf(league === "nfl" ? "nfl-games" : `college-games-${season}`))?.rows || [];
+  return LEAGUES[league].counted(rows.filter(game => game.season === season));
 }
 
 async function update(league, key, old, said) {
@@ -167,9 +174,10 @@ async function update(league, key, old, said) {
   // A finished season is corrected now and then: once a day is enough, unless its copy needs replacing.
   if (old && kept && !standIn && looked && Date.now() - looked < DAY) return;
   try {
-    const found = await (await fetch(`/remote/${key}/check`)).json();
+    const found = await (await fetch(`/remote/${key}/check${said.pressed && !old ? "?pressed=1" : ""}`)).json();
     if (found.problem) said.problem = found.problem;
     said.checked = Math.max(said.checked, found.checked || 0);
+    if (found.state === "wait") said.until = Math.max(said.until || 0, found.until || 0); else if (!old) said.asked++;
     if (found.state !== "ok") return;
     if (old) await store.put("settings", "looked-" + key, Date.now());
     if (found.etag === kept?.etag) {

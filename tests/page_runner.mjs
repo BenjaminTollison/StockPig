@@ -400,6 +400,30 @@ const alone = await open({ ...usual, refresh: { changed: false, problem: "no con
 results.offline = [alone.text(), await alone.gear()];
 results.damaged = (await open({ ...usual, report: new Error("There is no schedule yet.") }, now)).text();
 
+// The button: what it says for each outcome, and that it waits while it asks and never trains.
+results.pressed = [];
+const later_on = now + 3_600_000, said_now = { changed: false, problem: null, checked: now, asked: 2, until: 0, results: 0 };
+for (const answer of [{ ...said_now, changed: true, results: 2 }, { ...said_now, changed: true }, said_now, { ...said_now, asked: 0 }, { ...said_now, problem: "no connection" }, { ...said_now, asked: 0, problem: "the server is busy (429)", until: later_on }]) {
+  const pressing = await open({ ...usual, refresh: (league, tell, pressed) => (pressed ? answer : quiet) }, now);
+  await pressing.press("Refresh");
+  const texts = [pressing.text()];
+  for (const name of ["Team rankings", "Survival report"]) { await pressing.press(name); texts.push(pressing.text()); }
+  results.pressed.push([texts.map(text => /Results checked (?:(?! Refresh ).)*/.exec(text)?.[0]), pressing.questions.filter(([name]) => !["report", "refresh"].includes(name)).length]);
+}
+let reply;
+const busy_page = await open({ ...usual, refresh: (league, tell, pressed) => (pressed ? new Promise(done => { reply = done; }) : quiet) }, now);
+await busy_page.press("Refresh");
+const button = busy_page.all(e => e.tag === "button" && /^Checking/.test(e.textContent))[0];
+results.pressing = ["disabled" in button.attributes, await busy_page.press("Refresh")];
+reply(said_now);
+await settled();
+results.pressing.push(busy_page.text().includes("Nothing new."), await busy_page.press("Refresh"));
+
+// Offline from the start: what the button says replaces "Checking".
+const cut_off = await open({ ...usual, refresh: { ...said_now, checked: 0, problem: "no connection" } }, now);
+await cut_off.press("Refresh");
+results.cut_off = cut_off.find(e => e.attributes.id === "fresh-nfl").textContent;
+
 // Kickoff passes while the page stays open.
 const soon = structuredClone(file);
 for (const g of soon.nfl.games) { g.final = null; g.kickoff = new Date(now + (g.week === soon.nfl.week ? 2000 : 7 * 86400000)).toISOString(); }

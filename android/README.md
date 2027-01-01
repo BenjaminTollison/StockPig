@@ -18,7 +18,8 @@ beside the actual scores.
   setting is tested on the phone, which says how long it will take before it starts.
 - New results load by themselves while the app is on screen, straight from nflverse and
   SportsDataverse. Each file is asked about at most every five minutes and ESPN's polls every hour,
-  and less often after a server refuses. Only the needed columns are downloaded. Models
+  and less often after a server refuses. The Refresh button asks at once, each file at most once a minute,
+  and never trains. Only the needed columns are downloaded. Models
   and settings stay on the phone; GitHub and ESPN can see its IP address, as with any download.
 - A failed download, a stopped run, a saved piece the phone can't read back or closing the app midway leaves the last good data and model in use.
 

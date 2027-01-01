@@ -324,6 +324,9 @@ export function kickoff(day, clock) {
   return new Date(2 * wanted - shown).toISOString().slice(0, 16) + "Z";
 }
 
+/** The games with a final score, among those the app shows. */
+export const counted = games => games.filter(game => game.home_score !== null && game.away_score !== null).length;
+
 /** Every listed game from the prepared week to the end of its season, with expected scores. */
 export function comingGames(p, trees) {
   const rows = [];

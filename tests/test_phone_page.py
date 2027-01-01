@@ -91,6 +91,21 @@ class PhonePageTests(unittest.TestCase):
         assert done.returncode == 0, done.stderr
         cls.results = json.loads(done.stdout)
 
+    def test_the_refresh_button_says_what_it_brought(self):
+        said = [texts for texts, _ in self.results["pressed"]]
+        ends = ("2 new results.", "No new results, but other game data was updated.", "Nothing new.", "That was less than a minute ago. Try again in a minute.",
+                "no connection, so this is the last good copy.", ", so this is the last good copy.")
+        for texts, end in zip(said, ends, strict=True):
+            # The same on all three pages.
+            self.assertEqual(len(set(texts)), 1)
+            self.assertTrue(texts[0].endswith(end), texts[0])
+        self.assertIn("the server asked for a pause until", said[5][0])
+        # It asked nothing else of the model: no training.
+        self.assertEqual([others for _, others in self.results["pressed"]], [0] * 6)
+        self.assertRegex(self.results["cut_off"], r"^Tried at .*: no connection, so this is the last good copy\. Refresh$")
+        # While it asks, it can't be pressed again.
+        self.assertEqual(self.results["pressing"], [True, False, True, True])
+
     def test_each_league_has_three_pages_and_opens_on_the_scores(self):
         self.assertEqual(self.results["order"], ["Score Predictor", "Team rankings", "Survival report"])
         self.assertIn("NFL Score Predictor, Week 17, 2026", self.results["nfl"])

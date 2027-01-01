@@ -387,6 +387,9 @@ export const finished = (games, season, week, conference) => games
   .filter(game => game.season === season && game.week < week && game.score[0] !== null && game.score[1] !== null && (!conference || (game.conference && game.sec[0] && game.sec[1])))
   .map(game => ({ home: String(game.home), away: String(game.away), score: game.score }));
 
+/** The games with a final score, among those the app shows. */
+export const counted = games => games.filter(game => predictedGame(game) && game.score[0] !== null && game.score[1] !== null).length;
+
 /** The week's first kickoff with an SEC team, or anyone's: a poll published after it doesn't count. */
 export function firstKickoff(games, season, week) {
   const listed = games.filter(game => game.season === season && game.week === week && game.start !== null);

@@ -215,15 +215,37 @@ async function load(name) {
   if (name === league || inSettings) draw();
 }
 
-/** Looks for new results. The app asks about each file at most every five minutes, however often this runs. */
-async function refresh(name) {
+/** Looks for new results. The app asks about each file at most every five minutes, or once a minute when `pressed`, however often this runs. */
+async function refresh(name, pressed = false) {
+  let said = null;
   try {
-    const { changed, problem, checked } = await ask("refresh", [name]);
-    Object.assign(state[name], { checked: checked || state[name].checked, trouble: problem });
-    if (changed || !reports[name]) await load(name);
+    said = await ask("refresh", pressed ? [name, true] : [name]);
+    Object.assign(state[name], { checked: said.checked || state[name].checked, trouble: said.problem });
+    // What the button brought is old news once the app has asked again by itself.
+    if (!pressed && said.asked) state[name].news = null;
+    if (said.changed || !reports[name]) await load(name);
   } catch (error) { state[name].trouble = error.message; }
-  const line = document.getElementById("checked-" + name);
-  if (line) line.textContent = checkedText(name);
+  showChecked(name);
+  return said;
+}
+/** The Refresh button. It never trains. */
+async function pressRefresh(name) {
+  const now = state[name];
+  if (now.asking || !brain) return;
+  Object.assign(now, { asking: true, news: null });
+  showChecked(name);
+  try {
+    now.news = newsText(now, await refresh(name, true));
+  } finally { now.asking = false; }
+  showChecked(name);
+}
+/** What pressing Refresh brought. */
+function newsText(now, said) {
+  const time = at => day(at, { hour: "numeric", minute: "2-digit" }), tried = `Tried at ${time(Date.now())}: `;
+  if (said?.until > Date.now() && !said.asked) return `${tried}the server asked for a pause until ${time(said.until)}, so this is the last good copy.`;
+  if (now.trouble && (!said || said.asked)) return `${tried}${now.trouble}, so this is the last good copy.`;
+  if (!said.asked) return "That was less than a minute ago. Try again in a minute.";
+  return (said.results ? `${plural(said.results, "new result")}.` : said.changed ? "No new results, but other game data was updated." : "Nothing new.");
 }
 async function refreshAll() {
   clearTimeout(refreshAll.timer);
@@ -232,9 +254,23 @@ async function refreshAll() {
   for (const name of [league, ...Object.keys(LEAGUES).filter(other => other !== league)]) await refresh(name);
 }
 
+/** Where a page says when it was last checked, with the button. */
+const freshness = name => h("div.fresh", { id: "fresh-" + name }, freshParts(name));
+function freshParts(name) {
+  const { asking } = state[name];
+  return [h("p.small", { role: "status" }, asking ? "Checking for new results\u2026" : checkedText(name)),
+    h("button.button", { disabled: !!asking, onclick: () => pressRefresh(name) }, asking ? "Checking\u2026" : "Refresh")];
+}
+function showChecked(name) {
+  const line = document.getElementById("checked-" + name), fresh = document.getElementById("fresh-" + name);
+  if (line) line.textContent = checkedText(name);
+  if (fresh) fresh.replaceChildren(...freshParts(name));
+}
+
 function checkedText(name) {
-  const { checked, trouble } = state[name];
+  const { checked, news } = state[name], trouble = news ? null : state[name].trouble;
   const at = checked ? `Results checked ${day(checked, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : trouble ? "" : "Checking for new results\u2026";
+  if (news) return checked ? `${at}. ${news}` : news;
   return !trouble ? at + (checked ? "." : "") : `${at}${at && ". "}The last check didn't work (${trouble}), so this is the last good copy.`;
 }
 
@@ -1144,7 +1180,7 @@ function abstract(d, view) {
       + (ahead.length > 1 ? `; the closest game is ${fullName(d, last.team)} against ${fullName(d, last.other)} (${percent(last.p)}).` : "."));
 }
 
-const title = (text, d) => h("header", null, h("h1", null, text), h("p", null, "StockPig"), h("p.small", null, day(Date.now(), { dateStyle: "long" })), pages());
+const title = (text, d) => h("header", null, h("h1", null, text), h("p", null, "StockPig"), h("p.small", null, day(Date.now(), { dateStyle: "long" })), pages(), freshness(league));
 
 /** The first page: a week's games, one game's graphs, and how good the predictions are. */
 function scoresPage(d) {
@@ -1322,14 +1358,18 @@ function draw() {
     parts = inSettings ? settingsPage() : d ? VIEWS[view][1](d) : [
       h("header", null, h("h1", null, `${LEAGUES[league]} predictions`)),
       h("p", null, now.loading ? "Working out the report\u2026" : now.problem),
-      h("p.small", { id: "checked-" + league }, checkedText(league))];
+      freshness(league)];
   } catch (error) {
     console.error(error);
     parts = [h("header", null, h("h1", null, inSettings ? "Settings" : LEAGUES[league]), !inSettings && pages()), inSettings
       ? h("p.note", null, `This page couldn't be shown: ${error.message || error}`) : failed("This page", error)];
   }
   if (d && now.problem && !inSettings) parts.splice(1, 0, h("p.note", null, now.problem));
+  // Parts the person unfolded stay so when the same page is drawn again with newer numbers.
+  const page = [league, view, inSettings].join(), unfolded = new Set(draw.page === page ? [...paper.querySelectorAll?.("details[open] > summary") || []].map(e => e.textContent) : []);
+  draw.page = page;
   paper.replaceChildren(...parts);
+  if (!inSettings && unfolded.size) paper.querySelectorAll("details > summary").forEach(e => { if (unfolded.has(e.textContent)) e.parentElement.open = true; });
   window.scrollTo({ top: y, behavior: "instant" });
   waitForKickoff(d);
 }

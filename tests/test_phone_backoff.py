@@ -14,6 +14,10 @@ class Ask {
     public static void main(String[] a) {
         for (String call : a) {
             String[] n = call.split(",");
+            if (n.length == 6) {
+                System.out.println(Backoff.mayAsk(Long.parseLong(n[0]), Long.parseLong(n[1]), Long.parseLong(n[2]), Long.parseLong(n[3]), n[4].equals("1")));
+                continue;
+            }
             Backoff b = Backoff.after(Integer.parseInt(n[0]), Long.parseLong(n[1]), Long.parseLong(n[2]), Long.parseLong(n[3]), Long.parseLong(n[4]));
             System.out.println(b.refusals + " " + b.until);
         }
@@ -59,6 +63,14 @@ class BackoffTests(unittest.TestCase):
     def test_a_quiet_day_or_a_changed_clock_starts_over(self):
         self.assertEqual(self.after(6, NOW - DAY - 1), (1, 10 * MINUTE))
         self.assertEqual(self.after(6, NOW + 3 * DAY), (1, 10 * MINUTE))
+
+    def test_the_button_waits_a_minute_and_never_goes_past_a_refusal(self):
+        now, soon, later = NOW, NOW + MINUTE - 1, NOW + 4 * MINUTE
+        # When the file may be asked about next by itself and by the button, until when the server wants rest, and whether it's the button.
+        cases = {(later, soon, 0, 0): False, (later, soon, 0, 1): False, (later, now, 0, 0): False, (later, now, 0, 1): True, (now, now, 0, 0): True, (now, now, later, 0): False, (now, now, later, 1): False}
+        calls = [f"{wait},{soon_},{hold},{now},{pressed},ask" for wait, soon_, hold, pressed in cases]
+        done = subprocess.run([str(Path(JAVA).with_name("java")), "-cp", self.folder.name, "io.github.benjamintollison.stockpig.Ask", *calls], check=True, capture_output=True, text=True)
+        self.assertEqual(done.stdout.split(), [str(may).lower() for may in cases.values()])
 
     def test_no_server_can_ask_for_more_than_a_day(self):
         self.assertEqual(self.after(0, 0, asked=9 * DAY), (1, DAY))

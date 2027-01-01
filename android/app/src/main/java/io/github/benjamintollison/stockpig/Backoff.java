@@ -19,6 +19,14 @@ final class Backoff {
     }
 
     /**
+     * Whether a server may be asked now: by itself not before {@code next}, when the person presses the
+     * button already from {@code soon}, and never while the server wants to be left alone.
+     */
+    static boolean mayAsk(long next, long soon, long hold, long now, boolean pressed) {
+        return !ahead(hold, now) && !ahead(pressed ? soon : next, now);
+    }
+
+    /**
      * After one more refusal. Refusals are only forgotten a day after the last wait ended: a file that
      * loads well says little about the next. Several at once count as one, and the longest wait holds.
      */
