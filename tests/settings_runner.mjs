@@ -47,7 +47,7 @@ const ahead = Date.parse(now) - Date.now(), Real = Date;
 globalThis.Date = class extends Real { constructor(...when) { if (when.length) super(...when); else super(Real.now() + ahead); } static now() { return Real.now() + ahead; } };
 
 // ---------------------------------------------------------------- every page
-const ask = await openBrain(), other = nfl ? "college" : "nfl", wrong = /couldn't be|undefined|NaN|\[object/;
+const ask = await openBrain(), other = nfl ? "college" : "nfl", wrong = /couldn't be|undefined|NaN|\[object|\b(false|null)\b/;
 /** The page, asking the real worker about this league. */
 const start = () => openPage(new Proxy({}, { get: (_, name) => async (who, tell, ...rest) => {
   if (who === other) throw new Error("Not in this test.");

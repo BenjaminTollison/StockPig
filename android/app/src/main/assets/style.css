@@ -43,6 +43,7 @@ td { vertical-align: baseline; }
 th:first-child, td:first-child { padding-left: .1rem; }
 th:last-child, td:last-child { padding-right: .1rem; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+[hidden] { display: none !important; }
 tr.group td { padding-top: .6rem; font-style: italic; }
 tr.total td { border-top: 1px solid var(--rule); }
 tr.open-me { cursor: pointer; }
@@ -61,7 +62,7 @@ tr.done td { color: var(--soft); }
 .choices label.choice input { flex: none; }
 .row { display: flex; gap: .8rem; }
 .row > * { flex: 1; min-width: 0; }
-select, .button, input[type=number] {
+select, .button, input[type=number], input[type=search] {
   font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--soft); border-radius: 0;
   min-height: 2.75rem; padding: .3rem .6rem; width: 100%;
 }

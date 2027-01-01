@@ -122,6 +122,28 @@ class PhonePageTests(unittest.TestCase):
         self.assertNotIn("3rd quarter", self.results["swapped"])
         self.assertEqual(self.results["left"], [[], []])
 
+    def test_college_teams_can_be_ranked_by_group(self):
+        found = self.results["groups"]
+        self.assertIn("SEC Team Rankings entering Week 17, 2026", found["sec"])
+        self.assertIn("All top-division teams (60) Big Ten (4) SEC (4)", found["sec"])
+        # The other groups aren't worked out before they are chosen, and then once.
+        self.assertEqual((found["before"], found["asked"]), (0, ["all"]))
+        self.assertIn("College Team Rankings entering Week 17, 2026", found["waiting"])
+        self.assertIn("Predicting every pairing", found["waiting"])
+        for text in ("We rank the 60 top-division teams", "The top team is School 0.", "AP poll, over the 25 teams in both, is 0.40", "1 to 25", "26 to 50", "51 to 60",
+                     "The record is in all games.", "In 1,800 tested games of top-division teams, a team's score was off by 10.3 points on average. That is 1.3 points more than in the 420 games of SEC teams.",
+                     "All top-division teams 1,800 10.3 SEC 420 9.0 Big Ten 400 11.0"):
+            self.assertIn(text, found["all"])
+        self.assertEqual(found["found"], [60, [1, True], [30, True], [0, False], [60, True]])
+        during, after = found["updating"]
+        self.assertIn("Updating this ranking with the newest results", during)
+        self.assertIn("School 0", during)
+        self.assertNotIn("Updating", after)
+        self.assertIn("1 new result.", after)
+        self.assertIn("These teams couldn't be ranked: the phone is out of memory. Try again", found["failed"])
+        self.assertIn("Big Ten Team Rankings entering Week 17, 2026", found["again"])
+        self.assertIn("We rank the 4 Big Ten teams", found["again"])
+
     def test_the_refresh_button_says_what_it_brought(self):
         said = [texts for texts, _ in self.results["pressed"]]
         ends = ("2 new results.", "No new results, but other game data was updated.", "Nothing new.", "That was less than a minute ago. Try again in a minute.",

@@ -475,6 +475,52 @@ const cut_off = await open({ ...usual, refresh: { ...said_now, checked: 0, probl
 await cut_off.press("Refresh");
 results.cut_off = cut_off.find(e => e.attributes.id === "fresh-nfl").textContent;
 
+// College rankings by group: nothing is worked out before it is chosen, and the choice stays.
+const sized = structuredClone(file), ids = Array.from({ length: 60 }, (_, i) => `T${i}`), base = sized.college.rankings;
+sized.college.groups = [["all", 60], ["Big Ten", 4], ["SEC", 4]];
+sized.college.week_names[17] = "Week 17";
+const everyone = {
+  ...base, columns: { "All games": Object.fromEntries(ids.map(id => [id, "9-3"])) }, names: Object.fromEntries(ids.map((id, i) => [id, { name: `School ${i}`, conference: i % 2 ? "Big Ten" : "SEC" }])),
+  errors: [["all", 1800, 10.26], ["Big Ten", 400, 11.04], ["SEC", 420, 9.01]],
+  rows: ids.map((team, i) => ({ ...base.rows[0], team, rank: i + 1, margin: 30 - i, against: Object.fromEntries(ids.filter(id => id !== team).map(id => [id, [20, 10]])) })),
+  yardsticks: [{ ...base.yardsticks[0], name: "AP poll", where: "AP poll", places: Object.fromEntries(ids.map((id, i) => [id, i < 25 ? 25 - i : null])), shown: Object.fromEntries(ids.map((id, i) => [id, i < 25 ? String(25 - i) : "unranked"])) }],
+};
+let deliver, refuse = true;
+const choosing = await open({ ...usual, report: league => sized[league], groupRanking: (league, tell, group) => (group === "all" ? new Promise(done => { deliver = done; }) : refuse ? Error("the phone is out of memory.") : { ...everyone, rows: everyone.rows.slice(0, 4) }) }, now);
+await choosing.tab("college");
+await choosing.press("Team rankings");
+const grouped = () => choosing.questions.filter(([name]) => name === "groupRanking").map(([, , group]) => group);
+results.groups = { sec: choosing.text(), before: grouped().length };
+await choosing.choose("Teams", 0);
+results.groups.waiting = choosing.text();
+deliver(everyone);
+await settled();
+results.groups.all = choosing.text();
+const visible = () => choosing.all(e => e.tag === "tr" && !e.hidden && /School/.test(e.textContent) && /open-me/.test(e.attributes.class)).length;
+const field = choosing.find(e => e.attributes.id === "find-team"), none = choosing.all(e => /^No team or conference/.test(e.textContent))[0];
+results.groups.found = [visible()];
+for (const text of ["school 7", "big ten", "nobody", ""]) { field.events.input({ target: { value: text } }); results.groups.found.push([visible(), !!none.hidden]); }
+// A refresh brings a result: the old order stays, marked, until the new one is there.
+const renewed = await open({ ...usual, refresh: (league, tell, pressed) => (pressed ? { ...said_now, changed: true, results: 1 } : quiet), liveScores: { games: {}, failed: false }, report: league => sized[league], groupRanking: () => new Promise(done => { deliver = done; }) }, now);
+await renewed.tab("college");
+await renewed.press("Team rankings");
+await renewed.choose("Teams", 0);
+deliver(everyone);
+await settled();
+await renewed.press("Refresh");
+results.groups.updating = [renewed.text()];
+deliver(everyone);
+await settled();
+results.groups.updating.push(renewed.text());
+await choosing.press("Survival report");
+await choosing.press("Team rankings");
+results.groups.asked = grouped();
+await choosing.choose("Teams", 1);
+results.groups.failed = choosing.text();
+refuse = false;
+await choosing.press("Try again");
+results.groups.again = choosing.text();
+
 // Kickoff passes while the page stays open.
 const soon = structuredClone(file);
 for (const g of soon.nfl.games) { g.final = null; g.kickoff = new Date(now + (g.week === soon.nfl.week ? 2000 : 7 * 86400000)).toISOString(); }

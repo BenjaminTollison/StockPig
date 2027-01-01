@@ -222,7 +222,10 @@ function startBrain() {
 /** Works out a league's report again from what is on the phone. */
 async function load(name) {
   try {
-    reports[name] = await ask("report", [name]);
+    const made = await ask("report", [name]), old = reports[name];
+    // The other groups' rankings are worked out again when shown. Until then the last ones of the same model and week stay.
+    const same = old?.record && old.week === made.week && old.record.id === made.record?.id;
+    reports[name] = Object.assign(made, { ranked: {}, ranked_before: same ? { ...old.ranked_before, ...old.ranked } : {} });
     state[name].problem = null;
   } catch (error) { state[name].problem = error.message; }
   state[name].loading = false;
@@ -1269,18 +1272,63 @@ function report(d) {
 
 // ---------------------------------------------------------------- team rankings
 
-const compare = { nfl: 0, college: 0 }, order = { nfl: 0, college: 0 };
+// What to compare with, by name: groups have some of them in common.
+const compare = { nfl: null, college: null }, order = { nfl: 0, college: 0 };
 const ORDERS = ["Model rank", "Actual rank", "Biggest disagreement", "Team"];
 const move = places => places === null ? "" : places === 0 ? "same" : `${places > 0 ? "\u25b2" : "\u25bc"} ${Math.abs(places)}`;
 const plainly = r => (r >= .9 ? "almost the same order" : r >= .7 ? "a similar order" : r >= .4 ? "a loosely similar order" : r > -.4 ? "little in common" : "close to opposite orders");
 
+/** The college teams to rank: the person's choice, the SEC at first and wherever that isn't possible. */
+const ALL = "all";
+function groupOf(d) {
+  const saved = localStorage.getItem("college-group");
+  return (d.groups || []).some(([name]) => name === saved) ? saved : "SEC";
+}
+const groupName = group => (group === ALL ? "top-division" : group);
+/** Another group's ranking, or null while it is worked out. `updating`: it is from before the newest results. Nothing is worked out before it is shown. */
+function rankingOf(d, group) {
+  if (league === "nfl" || group === "SEC") return d.rankings;
+  const draws = made => { d.ranked[group] = made; if (reports.college === d && league === "college" && view === "rankings" && !inSettings && groupOf(d) === group) draw(); };
+  if (!(group in d.ranked)) {
+    d.ranked[group] = null;
+    ask("groupRanking", ["college", group]).then(draws, error => draws({ problem: error.message }));
+  }
+  const before = !d.ranked[group] && d.ranked_before?.[group];
+  return before?.rows ? { ...before, updating: true } : d.ranked[group];
+}
+function groupSelector(d, group) {
+  if (league === "nfl" || !d.groups) return false;
+  const names = d.groups.map(([name]) => name);
+  return h("div.choices", null, select("Teams", names.indexOf(group), d.groups.map(([name, n], i) => [i, `${name === ALL ? "All top-division teams" : name} (${n})`]), i => {
+    localStorage.setItem("college-group", names[i]); openTeam = null; finder.text = ""; draw();
+  }), names.length < 3 && h("p.small", null, "The other conferences are listed once the phone has checked for results online."));
+}
+const SCAN = 25;
+/** Finding a team in a long table hides the other rows, without drawing the page again. */
+const finder = { text: "", rows: [] };
+function findTeams() {
+  const wanted = finder.text.trim().toLowerCase();
+  let found = 0;
+  for (const { row, words } of finder.rows) {
+    row.hidden = !!wanted && !words?.includes(wanted);
+    if (!row.hidden && words) found++;
+  }
+  if (finder.none) finder.none.hidden = found > 0;
+}
+
 function rankingsPage(d) {
-  if (!d.record) return [title(`${league === "nfl" ? "NFL" : "SEC"} Team Rankings`), modelLine(d)];
-  const { rows, yardsticks, columns, notes } = d.rankings, week = d.week_names[d.week], group = league === "nfl" ? "32 NFL teams" : "16 SEC teams";
-  const chosen = Math.min(compare[league], yardsticks.length - 1), yardstick = yardsticks[chosen], first = Object.keys(columns)[0];
-  const all = rows.map(row => {
+  const group = league === "nfl" ? "NFL" : groupOf(d), all = group === ALL, heading = `${all ? "College" : group} Team Rankings`;
+  if (!d.record) return [title(heading), modelLine(d)];
+  const week = d.week_names[d.week], found = rankingOf(d, group);
+  if (!found?.rows) return [title(`${heading} entering ${inSeason(week, d.season)}`), modelLine(d), groupSelector(d, group),
+    found ? h("p.note", null, `These teams couldn't be ranked: ${found.problem} `, h("button.link", { onclick: () => { delete d.ranked[group]; draw(); } }, "Try again"))
+      : h("p", { role: "status" }, "Predicting every pairing\u2026")];
+  const { rows, yardsticks, columns, notes } = found, teams = `${rows.length} ${league === "nfl" ? "NFL" : groupName(group)} teams`, long = rows.length > 2 * SCAN;
+  const nameIn = team => found.names?.[team].name || teamName(d, team), conference = team => all && (found.names[team].conference === "FBS Independents" ? "Independent" : found.names[team].conference);
+  const chosen = Math.max(0, yardsticks.findIndex(y => y.name === compare[league])), yardstick = yardsticks[chosen], first = Object.keys(columns)[0];
+  const teamRows = rows.map(row => {
     const actual = yardstick.places[row.team];
-    return { ...row, name: teamName(d, row.team), actual, difference: actual === null ? null : actual - row.rank };
+    return { ...row, name: nameIn(row.team), actual, difference: actual === null ? null : actual - row.rank };
   });
   const last = x => x === null ? Infinity : x, size = row => row.difference === null ? -1 : Math.abs(row.difference);
   const byName = (a, b) => a.name < b.name ? -1 : 1, minus = (a, b) => a === b ? 0 : a - b;
@@ -1288,33 +1336,41 @@ function rankingsPage(d) {
     (a, b) => a.rank - b.rank || byName(a, b), (a, b) => minus(last(a.actual), last(b.actual)) || a.rank - b.rank,
     (a, b) => size(b) - size(a) || a.rank - b.rank, byName,
   ];
-  const far = [...all].sort(sorts[2])[0], top = [...all].sort(sorts[0])[0], r = yardstick.agreement;
-  const said = r === null ? `There is nothing to compare with yet: no ${yardstick.where} for this week.`
-    : `The rank correlation with the ${yardstick.where} is ${fixed(r, 2)}, ${plainly(r)}.`
+  const far = [...teamRows].sort(sorts[2])[0], top = [...teamRows].sort(sorts[0])[0], r = yardstick.agreement, both = teamRows.filter(row => row.actual !== null).length;
+  const said = r === null ? (both ? `The ${yardstick.where} place too few of these teams apart to compare with.` : `There is nothing to compare with yet: no ${yardstick.where} for this week.`)
+    : `The rank correlation with the ${yardstick.where}${both < rows.length ? `, over the ${both} teams in both,` : ""} is ${fixed(r, 2)}, ${plainly(r)}.`
       + (far.difference ? ` The biggest disagreement is ${far.name}, ${plural(Math.abs(far.difference), "place")} ${far.difference > 0 ? "higher" : "lower"} in the model.` : "");
-  const body = [];
-  for (const row of all.sort(sorts[order[league]])) {
+  const body = [], words = new Map();
+  for (const [i, row] of teamRows.sort(sorts[order[league]]).entries()) {
+    if (long && i % SCAN === 0) body.push(h("tr.group", null, h("th", { colspan: 6, scope: "colgroup" }, `${i + 1} to ${Math.min(i + SCAN, rows.length)}`)));
     const open = openTeam === row.team, toggle = () => { openTeam = open ? null : row.team; draw(); };
     body.push(h("tr.open-me", { onclick: toggle },
       h("td.num", null, String(row.rank)),
-      h("td", null, h("button", { "aria-expanded": String(open), onclick: e => { e.stopPropagation(); toggle(); } }, league === "nfl" ? row.name.split(" ").at(-1) : row.name)),
+      h("td", null, h("button", { "aria-expanded": String(open), onclick: e => { e.stopPropagation(); toggle(); } }, league === "nfl" ? row.name.split(" ").at(-1) : row.name), conference(row.team) && h("div.small", null, conference(row.team))),
       h("td.num", null, signed(row.margin)), h("td.num", null, yardstick.shown[row.team]), h("td.num", null, move(row.difference)), h("td.num", null, columns[first][row.team])));
-    if (open) body.push(teamDetail(d, row));
+    words.set(body.at(-1), `${row.name} ${conference(row.team) || ""}`.toLowerCase());
+    if (open) { body.push(teamDetail(d, found, nameIn, row)); words.set(body.at(-1), words.get(body.at(-2))); }
   }
+  finder.rows = long ? body.map(row => ({ row, words: words.get(row) })) : [];
+  finder.none = long && h("p", { role: "status" }, "No team or conference by that name.");
+  findTeams();
   return [
-    title(`${league === "nfl" ? "NFL" : "SEC"} Team Rankings entering ${inSeason(week, d.season)}`),
-    h("div.abstract", null, h("b", null, "Abstract"), `We rank the ${group} by the scores our model predicts between them, using only games before ${week}. The top team is ${top.name}. ${said}`),
-    modelLine(d),
+    title(`${heading} entering ${inSeason(week, d.season)}`),
+    h("div.abstract", null, h("b", null, "Abstract"), `We rank the ${teams} by the scores our model predicts between them, using only games before ${week}. The top team is ${top.name}. ${said}`),
+    modelLine(d), groupSelector(d, group), found.updating && h("p.note", { role: "status" }, "Updating this ranking with the newest results\u2026"),
     section("The model beside the actual ranking",
       h("div.choices", null, h("div.row", null,
-        select("Compare with", chosen, yardsticks.map((y, i) => [i, y.name]), i => { compare[league] = i; draw(); }),
-        select("Sort by", order[league], ORDERS.map((name, i) => [i, name]), i => { order[league] = i; draw(); }))),
-      table(`The model's order beside the ${yardstick.where}. Net is the average predicted points scored minus allowed against every other team. \u25b2 means the model ranks the team higher. ${league === "college" ? "The record is in SEC games. " : ""}Tap a team for the numbers behind it.`,
+        select("Compare with", chosen, yardsticks.map((y, i) => [i, y.name]), i => { compare[league] = yardsticks[i].name; draw(); }),
+        select("Sort by", order[league], ORDERS.map((name, i) => [i, name]), i => { order[league] = i; draw(); })),
+        long && h("label", null, "Find a team or conference", h("input", { id: "find-team", type: "search", value: finder.text, autocomplete: "off", oninput: e => { finder.text = e.target.value; findTeams(); } }))),
+      finder.none,
+      table(`The model's order beside the ${yardstick.where}. Net is the average predicted points scored minus allowed against every other team. \u25b2 means the model ranks the team higher. ${league === "nfl" ? "" : `The record is in ${all ? "all" : group} games. `}Tap a team for the numbers behind it.`,
         ["Model", "Team", "Net", "Actual", "Diff.", "Record"], body, { words: [1], numbers: [0], tight: true }),
       h("p", null, said, r !== null && " 1 would be the same order, 0 no relation and \u22121 the reverse."),
       h("p.small", null, yardstick.note, notes.map(note => " " + note))),
+    found.errors && groupAccuracy(found.errors, group),
     section("Method",
-      prose("p", `The trained score model predicts every pairing of the ${group} twice, once at each team's home, from both teams' numbers entering the week. With $\\hat{s}_{ij}$ the points team $i$ is predicted to score on team $j$, averaged over the two venues:`),
+      prose("p", `The trained score model predicts every pairing of the ${teams} twice, once at each team's home, from both teams' numbers entering the week. With $\\hat{s}_{ij}$ the points team $i$ is predicted to score on team $j$, averaged over the two venues:`),
       math(`O_i = \\frac{1}{${rows.length - 1}} \\sum_{j \\ne i} \\hat{s}_{ij}, \\quad D_i = \\frac{1}{${rows.length - 1}} \\sum_{j \\ne i} \\hat{s}_{ji}`, true),
       math("M_i = O_i - D_i", true),
       prose("p", "The offence rank orders $O_i$ from the highest, the defence rank $D_i$ from the lowest, and the model rank $M_i$ from the highest. "
@@ -1325,8 +1381,20 @@ function rankingsPage(d) {
 
 const signed = (x, digits = 1) => (x > 0 ? "+" : "") + fixed(x, digits);
 
-function teamDetail(d, row) {
-  const { columns, counts, rows } = d.rankings, of = rows.length;
+/** How well games outside the SEC are predicted too, from the tested weeks. */
+function groupAccuracy(errors, group) {
+  const of = name => errors.find(row => row[0] === name), [, games, off] = of(group), sec = of("SEC");
+  if (!games || !sec?.[1]) return false;
+  const apart = off - sec[2], against = Math.abs(apart) < .05 ? "the same as" : `${fixed(Math.abs(apart), 1)} points ${apart > 0 ? "more" : "less"} than`;
+  return section("How well these teams are predicted",
+    h("p", null, `In ${plural(games, "tested game")} of ${group === ALL ? "top-division" : group} teams, a team's score was off by ${fixed(off, 1)} points on average. That is ${against} in the ${plural(sec[1], "game")} of SEC teams.`),
+    table("Error on past games by conference, in points per team. Lower is better. Conferences have this season's teams, and a game between two of them counts for both.",
+      ["Conference", "Games", "Off by"], [...errors].sort((a, b) => (a[0] === ALL ? -1 : b[0] === ALL ? 1 : (a[2] ?? Infinity) - (b[2] ?? Infinity))).map(([name, n, miss]) => [name === ALL ? "All top-division teams" : name, n.toLocaleString("en-US"), miss === null ? "\u2013" : fixed(miss, 1)])),
+    h("p.small", null, "Every past week was predicted by a forest grown only from the games before it. Small differences between conferences can be chance."));
+}
+
+function teamDetail(d, { columns, counts, rows }, nameIn, row) {
+  const of = rows.length;
   const small = (heads, body) => h("div.scroll", null, h("table", null,
     h("thead", null, h("tr", null, heads.map((x, i) => h(i ? "th.num" : "th", null, x)))),
     h("tbody", null, body.map(cells => h("tr", null, cells.map((x, i) => h(i ? "td.num" : "td", null, x)))))));
@@ -1335,7 +1403,7 @@ function teamDetail(d, row) {
       + Object.entries(columns).map(([name, values]) => `${name}: ${values[row.team]}`).join("; ") + "."),
     h("details", null, h("summary", null, "Predicted score against each opponent"),
       small(["Opponent, in the model's order", "Scores", "Allows"], [...rows].filter(other => other.team !== row.team).sort((a, b) => a.rank - b.rank)
-        .map(other => [`${other.rank}. ${teamName(d, other.team)}`, ...row.against[other.team].map(x => fixed(x, 1))])),
+        .map(other => [`${other.rank}. ${nameIn(other.team)}`, ...row.against[other.team].map(x => fixed(x, 1))])),
       h("p.small", null, "The average of a game at each team's home.")),
     h("details", null, h("summary", null, "The numbers the model reads"),
       small(["Input", "Value", "Rank", "Pct."], [...Object.keys(counts.offence), ...Object.keys(counts.defence)].map(name => {
@@ -1412,7 +1480,10 @@ function draw() {
   // Parts the person unfolded stay so when the same page is drawn again with newer numbers.
   const page = [league, view, inSettings].join(), unfolded = new Set(draw.page === page ? [...paper.querySelectorAll?.("details[open] > summary") || []].map(e => e.textContent) : []);
   draw.page = page;
-  paper.replaceChildren(...parts);
+  const typing = document.activeElement?.id === "find-team" && document.activeElement.selectionStart;
+  // As in h(), a part that is left out isn't written as a word.
+  paper.replaceChildren(...parts.flat().filter(each => each !== null && each !== undefined && each !== false));
+  if (typeof typing === "number") { const field = document.getElementById("find-team"); field?.focus(); field?.setSelectionRange(typing, typing); }
   if (!inSettings && unfolded.size) paper.querySelectorAll("details > summary").forEach(e => { if (unfolded.has(e.textContent)) e.parentElement.open = true; });
   window.scrollTo({ top: y, behavior: "instant" });
   waitForKickoff(d);

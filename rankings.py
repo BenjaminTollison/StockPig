@@ -93,6 +93,42 @@ def nfl_ranked(games: pd.DataFrame, plays, season: int, week: int, settings: Nfl
 
 
 # =============================================================================
+# College groups
+# =============================================================================
+
+ALL = "All top-division teams"
+# With fewer teams a conference has no ranking of its own.
+MIN_GROUP = 6
+INDEPENDENT = "FBS Independents"
+
+
+def college_teams(schedule: pd.DataFrame, season: int) -> pd.DataFrame:
+    """A season's top-division teams by id, with the "name" and "conference" its schedule gives them."""
+    games = schedule[schedule["season"] == int(season)]
+    sides = pd.concat([
+        games.loc[games[side + "_fbs"], [side + "_id", side + "_team", side + "_conference"]].set_axis(["id", "name", "conference"], axis=1)
+        for side in ("home", "away")
+    ])
+    return sides[sides["id"] > 0].astype({"id": int}).drop_duplicates("id").set_index("id").sort_index()
+
+
+def college_groups(teams: pd.DataFrame) -> dict[str, list[int]]:
+    """What can be ranked: every top-division team, then the conferences by name. Independents have no standings to compare with."""
+    members = {name: list(found.index) for name, found in teams.groupby("conference") if name.strip() and name != INDEPENDENT}
+    return {ALL: list(teams.index), **{name: found for name, found in sorted(members.items()) if len(found) >= MIN_GROUP}}
+
+
+def group_errors(tested: pd.DataFrame, groups: dict[str, list[int]]) -> pd.DataFrame:
+    """How far off held-out predictions were, in points per team, in games of each group's teams. ``tested`` is a bundle's validation_results."""
+    off = (tested["actual_points"] - tested["predicted_points"]).abs()
+    own = {name: tested["team_id"].isin(teams) | tested["opponent_id"].isin(teams) for name, teams in groups.items()}
+    return pd.DataFrame({
+        "games": {name: tested.loc[mine, "game_id"].nunique() for name, mine in own.items()},
+        "error": {name: off[mine].mean() for name, mine in own.items()},
+    })
+
+
+# =============================================================================
 # The actual order
 # =============================================================================
 

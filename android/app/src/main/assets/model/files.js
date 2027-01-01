@@ -30,5 +30,5 @@ export const number = value => value === null || value === undefined ? NaN : Num
 
 /** The layout of a kept file's rows. A copy with another layout is replaced by the shipped or published one. */
 export const layoutOf = key => key.startsWith("college-games") ? 4 : 1;
-/** Counts the extra columns read since. A copy from before them stays in use until the file can be downloaded again. */
-export const extrasOf = key => key === "nfl-games" ? 1 : 0;
+/** Counts the extra details read since. A copy from before them stays in use until the file can be downloaded again. */
+export const extrasOf = key => key === "nfl-games" || key.startsWith("college-games") ? 1 : 0;

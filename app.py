@@ -51,7 +51,7 @@ pages = {
         ),
         st.Page(
             "pages/sec_ranking.py",
-            title="SEC Team Rankings",
+            title="College Team Rankings",
         ),
     ],
 }

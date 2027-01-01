@@ -42,23 +42,23 @@ TEAM_NAME_TO_ID = {name: team_id for team_id, (name, _) in SEC_TEAMS.items()}
 
 
 # =============================================================================
-# SEC rankings
+# Team rankings
 # =============================================================================
 
-def sec_inputs(context, season: int, week: int, lookback_games: int) -> pd.DataFrame:
-    """Every SEC team's own numbers entering a week, as the score model reads them. By team id."""
+def team_inputs(context, season: int, week: int, lookback_games: int, teams=SEC_TEAMS) -> pd.DataFrame:
+    """Each team's own numbers entering a week, as the score model reads them. By team id."""
     return pd.DataFrame({
         team_id: {
             **predictor.get_team_offense(context, team_id, int(season), int(week), int(lookback_games)),
             **predictor.get_team_defense(context, team_id, int(season), int(week), int(lookback_games)),
         }
-        for team_id in SEC_TEAMS
+        for team_id in teams
     }).T.reindex(columns=[name for name in predictor.FEATURE_COLUMNS if name not in ("is_home", *predictor.RATING_COLUMNS)], fill_value=0.0)
 
 
-def sec_ranked(context, ratings, season: int, week: int, lookback_games: int, forest) -> rankings.Ranked:
-    """The 16 teams in the order of the forest's predicted scores between them."""
-    inputs = sec_inputs(context, season, week, lookback_games)
+def teams_ranked(context, ratings, season: int, week: int, lookback_games: int, forest, teams=SEC_TEAMS) -> rankings.Ranked:
+    """Top-division teams, the SEC's unless others are given, in the order of the forest's predicted scores between them."""
+    inputs = team_inputs(context, season, week, lookback_games, teams)
     offence = [name for name in inputs if name.startswith("off_")]
     defence = [name for name in inputs if name.startswith("def_")]
     pairs = [(team, other, home) for team in inputs.index for other in inputs.index if team != other for home in (1.0, 0.0)]

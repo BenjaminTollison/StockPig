@@ -28,7 +28,7 @@ TREES = 25
 def phone(league, season, week, settings, schedules, plays, trees=TREES) -> dict:
     request = {
         "league": league, "season": season, "week": week, "settings": vars(settings), "trees": trees,
-        "schedules": [str(path) for path in schedules], "plays": [str(path) for path in plays],
+        "groups": ["all", "Big Ten"], "schedules": [str(path) for path in schedules], "plays": [str(path) for path in plays],
     }
     run = subprocess.run(
         ["node", ROOT / "tests" / "phone_model.mjs"], input=json.dumps(request), capture_output=True, text=True, timeout=600
@@ -164,8 +164,25 @@ class PhoneModelTests(unittest.TestCase):
                     self.close(game["expected"], games.loc[int(game["game_id"]), ["expected_home", "expected_away"]])
                     self.assertEqual(game["week"], games.loc[int(game["game_id"]), "week"])
                 self.assertEqual(found["results"], college_report._results(data, rows))
-                ranked = survival_plan.sec_ranked(data.context, ratings, season, week, settings.lookback_games, bundle.model)
+                ranked = survival_plan.teams_ranked(data.context, ratings, season, week, settings.lookback_games, bundle.model)
                 self.same_ranking(found, ranked, rankings.SEC_OFFENCE, rankings.SEC_DEFENCE)
+                # Every top-division team and the other conferences, from the schedule.
+                teams, theirs = rankings.college_teams(data.schedule, season), found["groups"]
+                groups = {"all" if name == rankings.ALL else name: members for name, members in rankings.college_groups(teams).items()}
+                self.assertEqual([[name, sorted(map(int, members))] for name, members in theirs["listed"]], [[name, members] for name, members in groups.items()])
+                self.assertEqual(groups["SEC"], sorted(survival_plan.SEC_TEAMS))
+                self.assertEqual({int(team): each["conference"] for team, each in theirs["teams"].items()}, teams["conference"].to_dict())
+                for name in ("all", "Big Ten"):
+                    ranked = survival_plan.teams_ranked(data.context, ratings, season, week, settings.lookback_games, bundle.model, groups[name])
+                    self.same_ranking(theirs[name], ranked, rankings.SEC_OFFENCE, rankings.SEC_DEFENCE)
+                errors = rankings.group_errors(bundle.validation_results, groups)
+                self.assertEqual([[name, games] for name, games, _ in theirs["errors"]], [[name, games] for name, games in errors["games"].items()])
+                self.close([error for *_, error in theirs["errors"]], errors["error"])
+                done = data.schedule[(data.schedule["season"] == season) & (data.schedule["week"] < week)].dropna(subset=["home_score", "away_score"])
+                done = done.rename(columns={"home_id": "home", "away_id": "away"})
+                for name, mine in theirs["standings"].items():
+                    actual = rankings.standings(done[done["game_id"].isin(cfb_data.conference_games(season, name))], groups[name])
+                    self.assertEqual({int(team): row["record"] for team, row in mine.items()}, actual["record"].to_dict())
 
 
 if __name__ == "__main__":

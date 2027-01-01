@@ -123,14 +123,19 @@ def make(
             "Load the saved model": loaded - clock,
             "Predict the remaining games": done - loaded,
         },
-        ranked=survival_plan.sec_ranked(data.context, ratings, season, week, lookback, bundle.model),
+        ranked=survival_plan.teams_ranked(data.context, ratings, season, week, lookback, bundle.model),
     )
 
 
-def rank(data: predictor.CollegeData, season: int, week: int, record: training.Record) -> rankings.Ranked:
-    """The SEC teams in a saved model's order entering a week it hasn't seen."""
+def group_errors(record: training.Record, groups: dict[str, list[int]]) -> pd.DataFrame:
+    """How well a saved model's method did on past games of each group of teams."""
+    return rankings.group_errors(training.load_model(LEAGUE, record)["bundle"].validation_results, groups)
+
+
+def rank(data: predictor.CollegeData, season: int, week: int, record: training.Record, teams=survival_plan.SEC_TEAMS) -> rankings.Ranked:
+    """Top-division teams, the SEC's unless others are given, in a saved model's order entering a week it hasn't seen."""
     if not training.may_predict(record, season, week, training.games_from(data.schedule, season, week)):
         raise ValueError("This model has already seen results from this week.")
     forest = training.load_model(LEAGUE, record)["bundle"].model
     ratings = predictor.Ratings(data.schedule, season, week)
-    return survival_plan.sec_ranked(data.context, ratings, season, week, record.settings_of(LEAGUE).lookback_games, forest)
+    return survival_plan.teams_ranked(data.context, ratings, season, week, record.settings_of(LEAGUE).lookback_games, forest, teams)

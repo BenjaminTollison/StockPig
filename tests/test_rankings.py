@@ -131,6 +131,23 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(rankings.nfl_standings(games, 2025, 3).loc["KC", "record"], "2-0")
         self.assertEqual(rankings.nfl_standings(games, 2025, 20).loc["KC", "record"], "3-0")
 
+    def test_college_groups_come_from_the_seasons_schedule(self):
+        def games(season, conference, first, count, division=True):
+            return [{"season": season, "home_id": first + i, "away_id": first + (i + 1) % count, "home_team": f"T{first + i}", "away_team": "x",
+                     "home_conference": conference, "away_conference": conference, "home_fbs": division, "away_fbs": division} for i in range(count)]
+        schedule = pd.DataFrame([*games(2026, "North", 1, 6), *games(2026, "Small", 11, 5), *games(2026, "FBS Independents", 21, 7), *games(2026, "Lower", 31, 8, False), *games(2025, "South", 1, 9)])
+        teams = rankings.college_teams(schedule, 2026)
+        self.assertEqual((len(teams), teams.loc[1, "conference"]), (18, "North"))
+        # Too few teams, or no conference at all: only among everyone.
+        self.assertEqual({name: len(found) for name, found in rankings.college_groups(teams).items()}, {rankings.ALL: 18, "North": 6})
+        self.assertEqual(list(rankings.college_groups(rankings.college_teams(schedule, 2025))), [rankings.ALL, "South"])
+
+    def test_errors_by_group(self):
+        tested = pd.DataFrame({"game_id": [1, 1, 2, 2], "team_id": [1, 2, 3, 1], "opponent_id": [2, 1, 1, 3], "actual_points": [10, 20, 30, 40], "predicted_points": [12.0, 24.0, 30.0, 46.0]})
+        found = rankings.group_errors(tested, {"a": [1], "b": [3], "c": [9]})
+        self.assertEqual(found["games"].tolist(), [2, 1, 0])
+        self.assertEqual(found["error"].tolist()[:2], [3.0, 3.0])
+
     def test_agreement_by_hand(self):
         order = pd.Series([1, 2, 3, 4])
         self.assertAlmostEqual(rankings.agreement(order, order), 1)

@@ -24,7 +24,10 @@ export const TEAMS = {
   145: ["Ole Miss", "MISS"], 2579: ["South Carolina", "SC"], 2633: ["Tennessee", "TENN"], 251: ["Texas", "TEX"],
   245: ["Texas A&M", "TA&M"], 238: ["Vanderbilt", "VAN"],
 };
-const SEC = new Set(Object.keys(TEAMS).map(Number));
+const SEC = new Set(Object.keys(TEAMS).map(Number)), INDEPENDENT = "FBS Independents";
+/** With fewer teams a conference has no ranking of its own. Independents have no standings to compare with. */
+const MIN_GROUP = 6;
+export const ALL = "all";
 export const LABELS = {
   is_home: "Playing at home",
   off_epa_per_play: "Offence: expected points added per play", off_pass_epa_per_play: "Offence: per pass play",
@@ -99,12 +102,14 @@ export function readGames(c) {
       home: c.home_id[i], away: c.away_id[i], home_team: String(c.home_team[i]), away_team: String(c.away_team[i]),
       score: [c.home_points[i], c.away_points[i]],
       sec: [c.home_conference[i], c.away_conference[i]].map(name => (name || "").trim().toUpperCase() === "SEC"),
-      // Counts in the conference standing: its championship game doesn't.
       neutral: flag(c.neutral_site[i]),
       // A bowl's or playoff round's name. Regular-season games have none.
       bowl: post ? c.notes[i] || "" : undefined, conferences: post ? conferences : undefined,
       // In the top division: home, away.
       fbs: [c.home_division[i] === "fbs", c.away_division[i] === "fbs"],
+      // Each top-division side's conference: home, away.
+      conf: ["home", "away"].map(side => (c[side + "_division"][i] === "fbs" && c[side + "_conference"][i]?.trim()) || null),
+      // Counts in the conference standing: its championship game doesn't.
       conference: flag(c.conference_game[i]) && !(c.notes[i] || "").includes("Championship"),
     });
   }
@@ -372,9 +377,36 @@ export function postseason(p) {
 export const others = p => Object.fromEntries(p.games.filter(predictedGame).sort((a, b) => a.season - b.season)
   .flatMap(game => [[game.home, game.home_team], [game.away, game.away_team]]).filter(([team]) => !SEC.has(team)));
 
-/** Every SEC team's own numbers entering the week. */
-export function teamInputs(p) {
-  return Object.fromEntries(Object.keys(TEAMS).map(team => {
+/** A season's top-division teams: {id: {name, conference}}. Copies of the schedule from before conferences were kept know only the SEC's. */
+export function topTeams(games, season) {
+  const teams = {};
+  for (const game of games) if (game.season === season) [game.home, game.away].forEach((id, side) => {
+    if (!game.fbs[side] || !(id > 0)) return;
+    const conference = game.conf?.[side] || teams[id]?.conference || (SEC.has(id) ? "SEC" : null);
+    teams[id] = { name: TEAMS[id]?.[0] || [game.home_team, game.away_team][side], conference };
+  });
+  return teams;
+}
+
+/** What can be ranked: [[name, its teams]...], every top-division team first, then the conferences by name. */
+export function groups(teams) {
+  const found = new Map();
+  for (const [id, { conference }] of Object.entries(teams)) if (conference && conference !== INDEPENDENT) found.set(conference, [...(found.get(conference) || []), id]);
+  return [[ALL, Object.keys(teams)], ...[...found].filter(([, members]) => members.length >= MIN_GROUP).sort(([a], [b]) => (a < b ? -1 : 1))];
+}
+
+/** How far off the tested weeks' predictions were in games of each group's teams: [[name, games, error]...]. `answers` has null for a week that isn't known. */
+export function groupErrors(lesson, answers, groups) {
+  const rows = lesson.weeks.flatMap((week, i) => (answers[i] ? week.rows.map((row, k) => ({ game: row.game, off: Math.abs(row.points - answers[i][k]) })) : []));
+  return groups.map(([name, members]) => {
+    const own = new Set(members.map(Number)), theirs = rows.filter(({ game }) => own.has(game.home) || own.has(game.away));
+    return [name, new Set(theirs.map(({ game }) => game.id)).size, theirs.length ? mean(theirs.map(({ off }) => off)) : null];
+  });
+}
+
+/** Teams' own numbers entering the week. */
+export function teamInputs(p, teams = Object.keys(TEAMS)) {
+  return Object.fromEntries(teams.map(team => {
     const row = numbersOf(p, +team, orderOf(p.season, p.week));
     return [team, Object.fromEntries(NAMES.slice(1, 1 + row.length).map((name, k) => [name, row[k]]))];
   }));
@@ -383,9 +415,9 @@ export function teamInputs(p) {
 export const results = p => Object.fromEntries(p.rows.map(row => [row.game.id, `${row.game.season} ${row.game.score[0]}-${row.game.score[1]}`]));
 export const through = p => `${p.rows.at(-1).game.season} Week ${p.rows.at(-1).game.week}`;
 
-/** Finished games before a week, for the standings: all of them, or only those that count in the conference. */
-export const finished = (games, season, week, conference) => games
-  .filter(game => game.season === season && game.week < week && game.score[0] !== null && game.score[1] !== null && (!conference || (game.conference && game.sec[0] && game.sec[1])))
+/** Finished games before a week, for the standings: all of them, or only those that count in the conference of `members`. */
+export const finished = (games, season, week, members = null) => games
+  .filter(game => game.season === season && game.week < week && game.score[0] !== null && game.score[1] !== null && (!members || (game.conference && members.includes(String(game.home)) && members.includes(String(game.away)))))
   .map(game => ({ home: String(game.home), away: String(game.away), score: game.score }));
 
 /** A season's games as live.js follows them: those the app shows. Our numbers for games and teams are ESPN's own. */
@@ -395,20 +427,21 @@ export const followed = games => games.filter(game => predictedGame(game) && gam
 /** The games with a final score, among those the app shows. */
 export const counted = games => games.filter(game => predictedGame(game) && game.score[0] !== null && game.score[1] !== null).length;
 
-/** The week's first kickoff with an SEC team, or anyone's: a poll published after it doesn't count. */
-export function firstKickoff(games, season, week) {
+/** The week's first kickoff with one of `members`, or anyone's: a poll published after it doesn't count. */
+export function firstKickoff(games, season, week, members = Object.keys(TEAMS)) {
+  const ours = new Set(members.map(Number));
   const listed = games.filter(game => game.season === season && game.week === week && game.start !== null);
-  const own = listed.filter(game => SEC.has(game.home) || SEC.has(game.away));
+  const own = listed.filter(game => ours.has(game.home) || ours.has(game.away));
   return listed.length ? Math.min(...(own.length ? own : listed).map(game => game.start)) : null;
 }
 
-/** Every pairing of the 16 teams at both homes, with their numbers entering the week. */
-export function pairings(p) {
-  const teams = Object.keys(TEAMS), order = orderOf(p.season, p.week), sides = [], x = [];
+/** Every pairing of some teams, the SEC's unless others are given, at both homes, with their numbers entering the week. */
+export function pairings(p, teams = Object.keys(TEAMS)) {
+  const order = orderOf(p.season, p.week), sides = [], x = new Float64Array(2 * teams.length * (teams.length - 1) * WIDE);
   for (const team of teams) for (const other of teams) for (const home of team === other ? [] : [1, 0]) {
-    sides.push([team, other]);
     const [ours, theirs] = home ? p.ratings.matchup(+team, +other) : p.ratings.matchup(+other, +team).reverse();
-    x.push(...inputs(p, +team, +other, home, order, [ours, theirs]));
+    x.set(inputs(p, +team, +other, home, order, [ours, theirs]), sides.length * WIDE);
+    sides.push([team, other]);
   }
-  return { teams, stats: teamInputs(p), x: Float64Array.from(x), width: WIDE, sides };
+  return { teams, stats: teamInputs(p, teams), x, width: WIDE, sides };
 }

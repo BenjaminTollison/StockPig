@@ -14,7 +14,8 @@ The name is a combination of **Stockfish**, the chess engine, and **pigskin**.
 - **Score Predictor**: each game's predicted score, win chances and score ranges, for the NFL
   and for SEC games, and after the regular season for every college bowl and playoff game
 - **Live scores** of games under way beside their predictions, in the Android app
-- **Team rankings** from the predicted scores against every other team
+- **Team rankings** from the predicted scores against every other team: the NFL, all of top-division
+  college football, or one conference
 - **Survival report**: the best pick for every week of the season, with your pool's rules
 - **Past weeks**: what would have been predicted from earlier games only, beside the real scores
 - **Your own settings**: how far back the model learns from, with a backtest and a search for
@@ -136,7 +137,9 @@ version can be printed.
 
 ### Team Rankings
 
-Each team's average predicted result against every other NFL or SEC team, played at both homes.
+Each team's average predicted result against every other team, played at both homes: the NFL, every
+top-division college team, or any one conference, with the SEC shown first. The page also says how far off
+the model has been in each conference's past games.
 
 ## Project Layout
 

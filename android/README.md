@@ -68,7 +68,7 @@ the other way round. Uninstalling removes the trained models and settings on the
 | `app/src/main/assets/model/brain.js` | data, saved models, training and reports; runs in its own worker |
 | `app/src/main/assets/model/nfl.js`, `college.js` | each league's inputs, as in `nfl_model.py` and `predictor_core_gpu.py` |
 | `app/src/main/assets/model/live.js` | scores of games under way, for showing only |
-| `app/src/main/assets/model/learn.js`, `ranking.js` | training runs, and team rankings as in `rankings.py` |
+| `app/src/main/assets/model/learn.js`, `ranking.js` | training runs, and team rankings as in `rankings.py`; other college groups than the SEC are ranked when chosen |
 | `../blood/forest/`, `../blood/stockpig.wasm` | the random forest and other heavy arithmetic, in Blood |
 | `app/src/main/assets/lib/parquet.js` | reads the published files: hyparquet and fzstd (MIT), bundled with esbuild |
 | `app/src/main/assets/katex/` | KaTeX 0.19.6 for the maths (MIT), and its fonts as the typeface (SIL Open Font License 1.1) |

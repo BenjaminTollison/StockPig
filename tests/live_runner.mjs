@@ -24,6 +24,8 @@ const bowls = shipped("college-games-2026"), nfl = shipped("nfl-games"), ROSE = 
 for (const game of bowls.rows) if (game.start >= Date.parse("2027-01-01T12:00Z")) Object.assign(game, { score: [null, null], completed: false });
   else if (game.score[0] === null) Object.assign(game, { score: [20, 17], completed: true });
 const night = nfl.rows.find(game => game.game_id === "2026_17_BAL_CIN");
+// Only the night game is followed, whatever else the shipped schedule lists without a result.
+for (const game of nfl.rows) delete game.espn;
 Object.assign(night, { home_score: null, away_score: null, espn: "401873156" });
 kept.files["college-games-2026"] = { version: layoutOf("college-games-2026"), etag: "x", rows: bowls.rows };
 kept.files["nfl-games"] = { version: layoutOf("nfl-games"), extras: extrasOf("nfl-games"), etag: "x", rows: nfl.rows };

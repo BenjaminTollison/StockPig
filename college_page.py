@@ -82,16 +82,21 @@ def season_data(season: int) -> predictor.CollegeData:
 
 
 @st.cache_data(show_spinner="Predicting every pairing...", max_entries=20)
-def _ranked(season: int, week: int, first: int, version, _record, model: str) -> ranking_maths.Ranked:
-    return college_report.rank(_data(first, season, version), season, week, _record)
+def _ranked(season: int, week: int, teams: tuple, first: int, version, _record, model: str) -> ranking_maths.Ranked:
+    return college_report.rank(_data(first, season, version), season, week, _record, teams)
 
 
-def sec_ranked(season: int, week: int, record) -> ranking_maths.Ranked:
-    """The SEC teams in the trained model's order, from the newest data."""
+@st.cache_data(show_spinner=False, max_entries=8)
+def group_errors(_record, model: str, groups: dict) -> pd.DataFrame:
+    return college_report.group_errors(_record, groups)
+
+
+def teams_ranked(season: int, week: int, teams: list[int], record) -> ranking_maths.Ranked:
+    """Some top-division teams in the trained model's order, from the newest data."""
     first = college_report.first_season(record.settings_of("college"), season)
     seasons = tuple(predictor.college_seasons(first, season))
     version = data_version("college", seasons)
-    ranked = _ranked(season, week, first, version, record, record.name)
+    ranked = _ranked(season, week, tuple(teams), first, version, record, record.name)
     data_line("college", seasons, first_seen(version, data_version("college", seasons)))
     return ranked
 

@@ -227,7 +227,7 @@ final class Remote {
         String said = e instanceof UnknownHostException ? "no connection" : said(e);
         // Nothing reached the server, so it can be tried again soon. Not when it was found and only the
         // place it sent us on to wasn't.
-        if (e instanceof UnknownHostException && said(e).contains(Uri.parse(address).getHost())) change.putLong("next-" + file, System.currentTimeMillis() + MINUTE / 2).remove("soon-" + file);
+        if (e instanceof UnknownHostException && said(e).contains("\"" + Uri.parse(address).getHost() + "\"")) change.putLong("next-" + file, System.currentTimeMillis() + MINUTE / 2).remove("soon-" + file);
         change.putString("problem-" + file, said).apply();
         return said;
     }

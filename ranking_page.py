@@ -12,6 +12,10 @@ import rankings
 import training
 
 
+# Longer tables get a field to find a team in.
+LONG = 50
+
+
 @dataclass
 class Yardstick:
     """One actual order to compare the model with."""
@@ -77,6 +81,14 @@ def show(ranked: rankings.Ranked, names: dict, yardsticks: dict[str, Yardstick],
         "Biggest disagreement": table.loc[size.sort_values(ascending=False, kind="stable").index],
         "Team": table.sort_values("team"),
     }[order]
+    if len(ordered) > LONG:
+        wanted = st.text_input("Find a team or conference").strip().lower()
+        kept = ordered["team"].str.lower().str.contains(wanted, regex=False)
+        if "Conference" in extra:
+            kept |= extra["Conference"].reindex(ordered.index).str.lower().str.contains(wanted, regex=False)
+        ordered = ordered[kept]
+        if ordered.empty:
+            st.markdown("No team or conference by that name.")
     at = ordered.index
     paper.table(
         pd.DataFrame({
@@ -92,12 +104,17 @@ def show(ranked: rankings.Ranked, names: dict, yardsticks: dict[str, Yardstick],
     st.caption(yardstick.note)
     value = rankings.agreement(table["model"], actual)
     if value is None:
-        said = f"There is nothing to compare with yet: no {yardstick.where} for this week."
+        said = (
+            f"The {yardstick.where} place too few of these teams apart to compare with." if actual.notna().any() else
+            f"There is nothing to compare with yet: no {yardstick.where} for this week."
+        )
         st.markdown(said)
         return said
-    st.markdown(f"**Rank correlation with the {yardstick.where}: {value:.2f}**, {_plain(value)}.")
+    both = int(actual.notna().sum())
+    over = f", over the {both} teams in both" if both < len(rated) else ""
+    st.markdown(f"**Rank correlation with the {yardstick.where}{over}: {value:.2f}**, {_plain(value)}.")
     far = table.loc[size.sort_values(ascending=False, kind="stable").index[0]]
-    said = f"The rank correlation with the {yardstick.where} is {value:.2f}, {_plain(value).split('.')[0]}."
+    said = f"The rank correlation with the {yardstick.where}{over + ',' if over else ''} is {value:.2f}, {_plain(value).split('.')[0]}."
     if far["difference"]:
         said += (
             f" The biggest disagreement is {far['team']}, {abs(int(far['difference']))} places "

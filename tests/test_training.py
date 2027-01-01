@@ -24,6 +24,7 @@ import nfl_report  # noqa: E402
 import pickem  # noqa: E402
 import predictor_core_gpu  # noqa: E402
 import rating_data  # noqa: E402
+import rankings  # noqa: E402
 import release_files  # noqa: E402
 import training  # noqa: E402
 from training import CollegeTraining, NflTraining  # noqa: E402
@@ -365,6 +366,35 @@ class PageTests(Folders):
         self.assertEqual((len(table), sorted(table["Model rank"])[0]), (16, 1))
         self.assertNotIn("training settings have changed", self.text(college))
         self.assertIn("There is no AP poll on file", self.text(college))
+        # Any conference, and everyone. The choice stays for the next visit, and nothing is trained.
+        self.choose(college, "Teams", "Big Ten")
+        ten = self.tables(college)
+        self.assertEqual(len(ten[0]), 18)
+        self.assertIn("Big Ten record", ten[0].columns)
+        self.assertRegex(self.text(college), r"In \d+ tested games of Big Ten teams, a team's score was off by \d+\.\d points")
+        self.choose(college, "Teams", rankings.ALL)
+        everyone = self.tables(college)[0]
+        self.assertEqual((len(everyone), sorted(everyone["Model rank"])[0]), (138, 1))
+        self.assertTrue(set(table["Team"]) < set(everyone["Team"]))
+        college.text_input[0].set_value("big ten")
+        found = self.tables(self.ok(college.run()))[0]
+        self.assertEqual(sorted(found["Team"]), sorted(ten[0]["Team"]))
+        # A poll from before the SEC's first game of the week, but after another conference's, and from before both.
+        ours = sorted(data.schedule.query("season == 2026 and week == 7 and (home_fbs or away_fbs)")["start_date"])[0].to_pydatetime()
+        late, early = (espn_polls.Poll("AP Top 25", ours + pd.Timedelta(minutes=minutes), {333: 1, 194: 3, 2: 4}) for minutes in (1, -1))
+        self.patch(espn_polls, "refresh", mock.Mock())
+        self.patch(espn_polls, "load", lambda season, week, kickoff: {"ap": poll for poll in [self.poll] if poll.date < kickoff})
+        self.poll = late
+        college = self.ok(college.run())
+        self.assertIn("There is no AP poll on file", self.text(college))
+        self.poll = early
+        college.text_input[0].set_value("")
+        college = self.ok(college.run())
+        shown = self.tables(college)[0].set_index("Team")
+        self.assertEqual([str(shown.loc[team, "AP poll"]) for team in ("Alabama", "Ohio State", "Auburn")], ["1", "3", "4"])
+        # Its own places, not the order among the teams it ranks.
+        model = shown.loc["Ohio State", "Model rank"]
+        self.assertEqual(shown.loc["Ohio State", "Difference"], "same" if model == 3 else f"{'▲' if model < 3 else '▼'} {abs(3 - model)}")
         # The survival report shows the same order.
         planner = self.open("survival_planner")
         self.choose(planner, "Plan beginning with", 7)
