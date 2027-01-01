@@ -96,6 +96,16 @@ function pinned() {
     return kept.get(key);
   } };
 }
+/** Games' ESPN numbers and conferences, where a copy has none. Nothing else is taken over. */
+function fillIn(rows, shipped) {
+  const idOf = game => game.game_id ?? game.id, sides = game => [game.home ?? "", game.away ?? "", game.home_team, game.away_team].join(), known = new Map(shipped.map(game => [idOf(game), game]));
+  return rows.map(game => {
+    const same = known.get(idOf(game)), added = {};
+    // Only for the same teams on the same sides, by number and name.
+    if (same && sides(same) === sides(game)) for (const name of ["espn", "conf"]) if (!(name in game) && same[name]) added[name] = same[name];
+    return { ...game, ...added };
+  });
+}
 /** A published file's rows: the newest kept copy, else the one shipped with the app, else null. */
 async function rowsOf(key) {
   if (!files.has(key)) {
@@ -103,6 +113,8 @@ async function rowsOf(key) {
     const unreadable = kept === "unreadable";
     if (kept?.version !== layoutOf(key)) kept = null;
     if (!kept && packed.files.includes(key)) kept = await (await fetch(`../pack/${key}.json`)).json();
+    // A copy from an earlier version gets the details it lacks from the shipped one, until it is downloaded again.
+    if (kept && (kept.extras || 0) < extrasOf(key) && packed.files.includes(key)) kept = { ...kept, rows: fillIn(kept.rows, (await (await fetch(`../pack/${key}.json`)).json()).rows) };
     // Only for now: the next question tries to read the kept copy again.
     if (unreadable) return kept || null;
     files.set(key, kept || null);

@@ -105,16 +105,32 @@ asked = [];
 await ask("refresh", "college");
 out.by_itself = asked.some(name => name.includes("pressed"));
 
-// A schedule kept by an earlier version has no ESPN numbers. It stays in use until it can be downloaded again, once.
+// A schedule kept by an earlier version has no ESPN numbers or conferences. The shipped ones are filled in at once, without a connection,
+// for the same teams only, and its own results stay. It is downloaded again once.
 const old = structuredClone(nfl.rows).map(({ espn, ...game }) => game);
 kept.files["nfl-games"] = { version: layoutOf("nfl-games"), etag: "same", rows: old };
 ask = await open();
 out.upgrade = [Object.keys((await ask("liveScores", "nfl")).games).length];
+
 let reads = 0;
 phone.grow = job => { if (job.key !== "nfl-games") return []; reads++; return nfl.rows; };
 published = { "nfl-games": { state: "ok", etag: "same", size: 9, checked: clock } };
 await ask("refresh", "nfl");
 await ask("refresh", "nfl");
+// The same for the conferences: every one can be chosen right after an update, offline. Each game keeps what the phone had.
+published = {};
+const all = (await ask("report", "college")).groups;
+for (const year of [2024, 2025, 2026]) {
+  const key = "college-games-" + year, rows = structuredClone(shipped(key).rows).map(({ conf, espn, ...game }) => game);
+  if (year === 2026) changed(rows);
+  kept.files[key] = { version: layoutOf(key), etag: "same", rows };
+}
+// A game whose home team has another number, though the same name: it isn't given the SEC's place.
+function changed(rows) { rows.find(game => game.home === 333).home = 9999999; }
+const plain = JSON.stringify(kept.files);
+ask = await open();
+const filled = (await ask("report", "college")).groups;
+out.filled = [filled.length, Object.fromEntries(filled).SEC, filled[0][1] - all[0][1], JSON.stringify(filled.slice(1)) === JSON.stringify(all.slice(1)), JSON.stringify(kept.files) === plain];
 out.upgrade.push(reads, kept.files["nfl-games"].extras, kept.files["nfl-games"].rows.length === old.length);
 process.stdout.write(JSON.stringify(out));
 process.exit(0);

@@ -49,7 +49,7 @@ await ask("refresh", "college");
 const [fixed] = await timed("Big Ten");
 out.corrected = JSON.stringify(fixed.columns) !== JSON.stringify(ten.columns);
 
-// A schedule kept by an earlier version has no conferences: everyone and the SEC can be ranked until it is replaced.
+// A schedule kept by an earlier version has no conferences. The shipped ones are used until it is replaced.
 kept.files[key] = { version: layoutOf(key), etag: "x", rows: rows.map(({ conf, ...each }) => each) };
 const old = await open();
 out.old = [(await old("report", "college")).groups, (await old("groupRanking", "college", "all")).rows.length];

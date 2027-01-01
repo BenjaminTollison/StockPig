@@ -108,7 +108,8 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("Live", slept)
         self.assertNotIn("3rd quarter", failed)
         self.assertIn("Final , from ESPN", failed)
-        self.assertIn("Live scores aren't available right now.", failed)
+        self.assertIn("Live scores aren't available right now.", self.results["live_news"][0])
+        self.assertNotIn("Live scores aren't available", self.results["live_news"][1])
         self.assertIn("ESPN : postponed", put_off)
         self.assertNotIn("Score Team", put_off)
         # Only the league on screen is asked about.
@@ -120,7 +121,8 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("No later games are scheduled.", self.results["final_bowl"])
         self.assertNotIn("The season is over.", self.results["final_bowl"])
         self.assertNotIn("3rd quarter", self.results["swapped"])
-        self.assertEqual(self.results["left"], [[], []])
+        # Pressed for the NFL, so its live scores are asked for too, and nothing else is.
+        self.assertEqual(self.results["left"], [[["liveScores", "nfl", True]]] * 2)
 
     def test_college_teams_can_be_ranked_by_group(self):
         found = self.results["groups"]
@@ -139,23 +141,29 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("Updating this ranking with the newest results", during)
         self.assertIn("School 0", during)
         self.assertNotIn("Updating", after)
-        self.assertIn("1 new result.", after)
+        self.assertIn("1 new result.", found["news"])
         self.assertIn("These teams couldn't be ranked: the phone is out of memory. Try again", found["failed"])
         self.assertIn("Big Ten Team Rankings entering Week 17, 2026", found["again"])
         self.assertIn("We rank the 4 Big Ten teams", found["again"])
 
     def test_the_refresh_button_says_what_it_brought(self):
-        said = [texts for texts, _ in self.results["pressed"]]
+        said = [said for said, _, _ in self.results["pressed"]]
         ends = ("2 new results.", "No new results, but other game data was updated.", "Nothing new.", "That was less than a minute ago. Try again in a minute.",
                 "no connection, so this is the last good copy.", ", so this is the last good copy.")
-        for texts, end in zip(said, ends, strict=True):
-            # The same on all three pages.
-            self.assertEqual(len(set(texts)), 1)
-            self.assertTrue(texts[0].endswith(end), texts[0])
+        for (pressed, other), end in zip(said, ends, strict=True):
+            self.assertTrue(pressed.endswith(end + " Source: nflverse . Refresh"), pressed)
+            # The other league's line doesn't take it over.
+            self.assertRegex(other, r"^Results checked [^.]*\. Source: \w+ \. Refresh$")
         self.assertIn("the server asked for a pause until", said[5][0])
         # It asked nothing else of the model: no training.
-        self.assertEqual([others for _, others in self.results["pressed"]], [0] * 6)
-        self.assertRegex(self.results["cut_off"], r"^Tried at .*: no connection, so this is the last good copy\. Refresh$")
+        self.assertEqual([others for _, _, others in self.results["pressed"]], [0] * 6)
+        # The pages say when, and have no button. A failed check links to Settings.
+        for i, (_, texts, _) in enumerate(self.results["pressed"]):
+            for text in texts:
+                self.assertIn("Results checked ", text)
+                self.assertNotRegex(text, r"Refresh|new result")
+                self.assertEqual("Try again in Settings" in text, i > 3)
+        self.assertRegex(self.results["cut_off"], r"^Tried at .*: no connection, so this is the last good copy\. Source: nflverse \. Refresh$")
         # While it asks, it can't be pressed again.
         self.assertEqual(self.results["pressing"], [True, False, True, True])
 

@@ -63,8 +63,8 @@ class GroupTests(unittest.TestCase):
         self.assertLess(again, first / 2)
         self.assertTrue(self.found["corrected"])
 
-    def test_an_earlier_versions_schedule_gets_its_conferences_once_online(self):
-        self.assertEqual(self.found["old"], [[["all", 138], ["SEC", 16]], 138])
+    def test_an_earlier_versions_schedule_has_its_conferences_offline_too(self):
+        self.assertEqual(self.found["old"], [self.found["groups"], 138])
         self.assertEqual(self.found["replaced"], [True, 11])
 
 

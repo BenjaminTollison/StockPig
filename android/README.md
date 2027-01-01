@@ -18,7 +18,7 @@ beside the actual scores.
   setting is tested on the phone, which says how long it will take before it starts.
 - New results load by themselves while the app is on screen, straight from nflverse and
   SportsDataverse. Each file is asked about at most every five minutes and ESPN's polls every hour,
-  and less often after a server refuses. The Refresh button asks at once, each file at most once a minute,
+  and less often after a server refuses. Refresh, in Settings, asks at once, each file at most once a minute,
   and never trains. Only the needed columns are downloaded. Models
   and settings stay on the phone; GitHub and ESPN can see its IP address, as with any download.
 - While a game is due or under way, the league on screen also asks ESPN's scoreboard for its score, with

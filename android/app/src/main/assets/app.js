@@ -252,14 +252,14 @@ async function refreshLive(name, pressed = false) {
   if (JSON.stringify(now.live) !== before && name === league && view === "scores" && !inSettings && reports[name]) draw();
   return now.live;
 }
-/** The Refresh button. It never trains. */
+/** The Refresh button in Settings. It never trains. */
 async function pressRefresh(name) {
   const now = state[name];
   if (now.asking || !brain) return;
   Object.assign(now, { asking: true, news: null });
   showChecked(name);
   try {
-    const said = await refresh(name, true), live = watched(name) ? await refreshLive(name, true) : null;
+    const said = await refresh(name, true), live = document.visibilityState === "hidden" ? null : await refreshLive(name, true);
     now.news = newsText(now, said, live);
   } finally { now.asking = false; }
   showChecked(name);
@@ -283,21 +283,25 @@ async function refreshAll() {
   }
 }
 
-/** Where a page says when it was last checked, with the button. */
-const freshness = name => h("div.fresh", { id: "fresh-" + name }, freshParts(name));
+/** Where a page says when its results were last checked. */
+const freshness = name => h("p.small", { id: "checked-" + name }, pageParts(name));
+const pageParts = name => [checkedText(name), state[name].trouble && [" ", h("button.link", { onclick: () => openSettings(name) }, "Try again in Settings")]].flat().filter(Boolean);
+/** The same in Settings, with the button and what it brought. */
+const refreshBox = name => h("div.fresh", { id: "fresh-" + name }, freshParts(name));
 function freshParts(name) {
   const { asking } = state[name];
-  return [h("p.small", { role: "status" }, asking ? "Checking for new results\u2026" : checkedText(name)),
+  return [h("p.small", { role: "status" }, asking ? "Checking for new results\u2026" : checkedText(name, true), " Source: ", h("a", { href: SOURCES[name][1] }, SOURCES[name][0]), "."),
     h("button.button", { disabled: !!asking, onclick: () => pressRefresh(name) }, asking ? "Checking\u2026" : "Refresh")];
 }
 function showChecked(name) {
   const line = document.getElementById("checked-" + name), fresh = document.getElementById("fresh-" + name);
-  if (line) line.textContent = checkedText(name);
+  if (line) line.replaceChildren(...pageParts(name));
   if (fresh) fresh.replaceChildren(...freshParts(name));
 }
 
-function checkedText(name) {
-  const { checked, news } = state[name], trouble = news ? null : state[name].trouble;
+/** `all`: also what the button brought. */
+function checkedText(name, all = false) {
+  const { checked } = state[name], news = all && state[name].news, trouble = news ? null : state[name].trouble;
   const at = checked ? `Results checked ${day(checked, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : trouble ? "" : "Checking for new results\u2026";
   if (news) return checked ? `${at}. ${news}` : news;
   return !trouble ? at + (checked ? "." : "") : `${at}${at && ". "}The last check didn't work (${trouble}), so this is the last good copy.`;
@@ -815,7 +819,7 @@ function modelBox(name, d) {
   const offer = now.offer && h("div.note", null,
     h("p", null, now.offer.text),
     h("div.row", null, h("button.button.train", { disabled: !!other, onclick: now.offer.start }, "Start"), h("button.button.train", { onclick: () => { now.offer = null; draw(); } }, "Not now")));
-  return h("div", null,
+  return h("div", null, refreshBox(name),
     r ? h("p", null, h("b", null, "Model. "), `Trained ${day(r.trained_at, { dateStyle: "medium", timeStyle: "short" })} on ${r.line}.`,
       d.stats_through !== r.through && ` Team stats run through ${d.stats_through}.`)
       : h("p", null, h("b", null, "No model yet. "), `Press Train to get predictions for ${d.week_names[d.week]}.`),
@@ -826,10 +830,8 @@ function modelBox(name, d) {
     busy || offer || h("button.button.train", { disabled: !!other, onclick: () => train(name) }, "Train"),
     !busy && other && h("p.small", null, `${LEAGUES[other]} is training or testing now. This can start when it's done.`),
     r?.previous && comparison(r),
-    trainingSettings(name, d), backtestBox(name, d), optimizeBox(name, d), checkedLine(name));
+    trainingSettings(name, d), backtestBox(name, d), optimizeBox(name, d));
 }
-
-const checkedLine = name => h("p.small", null, h("span", { id: "checked-" + name }, checkedText(name)), " Source: ", h("a", { href: SOURCES[name][1] }, SOURCES[name][0]), ".");
 
 function comparison(r) {
   // The change between the figures as shown, so the sentence always adds up.
@@ -1301,7 +1303,7 @@ function groupSelector(d, group) {
   const names = d.groups.map(([name]) => name);
   return h("div.choices", null, select("Teams", names.indexOf(group), d.groups.map(([name, n], i) => [i, `${name === ALL ? "All top-division teams" : name} (${n})`]), i => {
     localStorage.setItem("college-group", names[i]); openTeam = null; finder.text = ""; draw();
-  }), names.length < 3 && h("p.small", null, "The other conferences are listed once the phone has checked for results online."));
+  }), names.length < 3 && h("p.small", null, "The other conferences are listed once the phone has checked for results online. ", h("button.link", { onclick: () => openSettings("college") }, "Refresh in Settings")));
 }
 const SCAN = 25;
 /** Finding a team in a long table hides the other rows, without drawing the page again. */
@@ -1440,7 +1442,7 @@ function settingsPage() {
         h("input", { type: "radio", name: "appearance", value, checked: value === chosen, onchange: () => phone?.setAppearance(value) }), name)))),
     Object.keys(LEAGUES).map(name => h("section.league", { id: "settings-" + name }, h("h2", null, `${LEAGUES[name]} model and training`),
       state[name].problem && h("p.note", null, state[name].problem),
-      reports[name] ? part(`${LEAGUES[name]}'s settings`, () => modelBox(name, reports[name])) : [state[name].loading && h("p", null, "Loading\u2026"), checkedLine(name)])),
+      reports[name] ? part(`${LEAGUES[name]}'s settings`, () => modelBox(name, reports[name])) : [refreshBox(name), state[name].loading && h("p", null, "Loading\u2026")])),
     h("p.small", null, "Pick'em settings are in each league's survival report."),
     licences(),
   ].flat();

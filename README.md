@@ -36,7 +36,7 @@ sportsbook odds or a promise of any result.
 It needs Android 7 or newer, with Android System WebView or Chrome up to date. The phone does all the work itself: there is no account and no
 server of ours, and models and settings stay on the phone. While open it downloads new results
 from GitHub, and college polls and live scores from ESPN, who can see the phone's IP address as with
-any download. A Refresh button checks at once. It also works offline with what it has. [`android/README.md`](android/README.md) has more, and how to build it.
+any download. Refresh, in Settings, checks at once. It also works offline with what it has. [`android/README.md`](android/README.md) has more, and how to build it.
 
 ## Run the desktop app
 

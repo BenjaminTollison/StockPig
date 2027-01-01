@@ -71,6 +71,11 @@ class PhoneLiveTests(unittest.TestCase):
     def test_an_earlier_versions_schedule_is_replaced_once(self):
         self.assertEqual(self.found["upgrade"], [0, 1, 1, True])
 
+    def test_an_earlier_versions_conferences_are_filled_in_offline(self):
+        # All eleven groups, as with a new copy, and nothing is written over the phone's own files. A team with another number
+        # counts as a team, but isn't put in the SEC for having a member's name.
+        self.assertEqual(self.found["filled"], [11, 16, 1, True, True])
+
 
 if __name__ == "__main__":
     unittest.main()
