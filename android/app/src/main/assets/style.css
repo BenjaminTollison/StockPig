@@ -142,3 +142,4 @@ nav button:focus-visible { outline: 2px solid var(--home); outline-offset: -3px;
 .group th { text-align: left; padding-top: .8rem; }
 .week .row > label:first-child { flex: 0 0 6rem; }
 .week .chips { margin-top: .7rem; }
+pre.licences { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: .8rem; }

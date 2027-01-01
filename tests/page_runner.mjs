@@ -189,6 +189,10 @@ delete hunted.result.frame.winners;
 delete hunted.result.rest.winners;
 const aged_search = await open({ ...usual, best: league => (league === "nfl" ? hunted : null) }, now);
 results.graphs_of_search.push(await aged_search.gear());
+// The licences are read when opened, and stay after closing and opening again.
+const licences = () => aged_search.all(e => e.tag === "details" && e.children[0]?.textContent === "Licences")[0];
+results.licences = [licences().textContent];
+for (const open of [true, false, true]) { licences().events.toggle({ target: { open } }); await settled(); results.licences.push(licences().textContent); }
 results.search_questions = hunt.questions.filter(([name]) => ["estimate", "estimateSearch", "optimize", "train", "saveSettings"].includes(name));
 
 // Reads of what the phone keeps can fail: always, for a piece damaged when the power went, or for a moment.

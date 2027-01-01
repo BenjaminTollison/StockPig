@@ -4,31 +4,43 @@
   <img src="assets/StockPig-logo.png" alt="StockPig logo" width="160">
 </p>
 
-**StockPig** is a Streamlit app that predicts NFL and college football scores. The college side covers SEC score prediction, weekly team rankings, and pick'em survival planning.
+**StockPig** predicts NFL and college football scores, ranks the teams and plans survival-pool
+picks. It comes as an Android app, and as a desktop app in the browser, made with Streamlit.
 
 The name is a combination of **Stockfish**, the chess engine, and **pigskin**.
 
-## What StockPig Does
+## What it does
 
-StockPig brings these tools into one app:
+- **Score Predictor**: each game's predicted score, win chances and score ranges, for the NFL
+  and for SEC games, and after the regular season for every college bowl and playoff game
+- **Team rankings** from the predicted scores against every other team
+- **Survival report**: the best pick for every week of the season, with your pool's rules
+- **Past weeks**: what would have been predicted from earlier games only, beside the real scores
+- **Your own settings**: how far back the model learns from, with a backtest and a search for
+  the settings that would have been closest
 
-- **NFL scores**, win chances and score ranges for every week
+A prediction for a week only uses games played before it. The figures are estimates, not
+sportsbook odds or a promise of any result.
 
-- **Score prediction** for SEC matchups
-- **Win probabilities** from the model's errors on held-out games
-- **Weekly SEC rankings**
-- **Pick'em optimization**
-- **Season survival planning**
-- **Historical week replay** to see what the model would have recommended at an earlier point in the season
-- **Printable survival reports** with rankings, recommended picks, score predictions, and score distributions
+## Install the Android app
 
-The project is designed so predictions for a selected week only use information that would have been available before that week.
+1. Uninstall any test build of StockPig first: Android refuses the release over it, because
+   the two are signed with different keys. This also removes its trained models and settings.
+2. Download the `.apk` file from the [releases page](https://github.com/BenjaminTollison/StockPig/releases)
+   on your phone and open it. Android asks the first time whether your browser or file manager
+   may install apps.
+3. Open StockPig, tap the gear and press **Train** for each league you want.
 
-## Quick Start
+It needs Android 7 or newer, with Android System WebView or Chrome up to date. The phone does all the work itself: there is no account and no
+server of ours, and models and settings stay on the phone. While open it downloads new results
+from GitHub and polls from ESPN, who can see the phone's IP address as with any download. It
+also works offline with what it has. [`android/README.md`](android/README.md) has more, and how to build it.
+
+## Run the desktop app
 
 ### Requirements
 
-- Python **3.12+**
+- Python **3.12 to 3.14**
 - [`uv`](https://docs.astral.sh/uv/) recommended for environment management
 
 Clone the repository:
@@ -50,23 +62,8 @@ Run the app:
 uv run streamlit run app.py
 ```
 
-## GPU Acceleration
-
-PyTorch is optional. The survival planner, score predictor, pick'em and ranking tools
-don't use it. The Monte-Carlo Predictor page uses it when installed, and the
-fantasy-football models need it.
-
-For the AMD Radeon `gfx1201` / ROCm environment used during development:
-
-```bash
-uv sync --extra amd-gfx1201
-```
-
-For a standard PyTorch environment:
-
-```bash
-uv sync --extra torch
-```
+PyTorch is optional. Only the Monte-Carlo Cross-Check page and the fantasy-football models use it:
+`uv sync --extra torch`, or `uv sync --extra amd-gfx1201` for an AMD `gfx1201` card with ROCm.
 
 ## Main Tools
 
@@ -91,8 +88,8 @@ Schedules, results, betting lines and plays come from
 The college model learns from the games of every top-division team, including those against
 lower divisions, and predicts SEC games and every bowl. Beside each team's recent play it reads
 how many points each side would be expected to score, from past scores adjusted for the
-opponents. On the SEC games of 2026, which played no part in choosing it, it was off by 9.0
-points a team, against 10.4 for the earlier model that had learned from SEC games only.
+opponents. In the 473 tested SEC and bowl games of the 2024 to 2026 seasons it was off by 9.0
+points a team, against 11.8 for the league average.
 
 ### Pick'em Planners and Settings
 
@@ -110,7 +107,7 @@ The Blood (0.0.28) code in `blood/` has two jobs. Python stays the reference for
 and the tests compare the two.
 
 - `blood/stockpig.wasm` plans pick'em seasons and works out win chances and score distributions for
-  either league. It is made for the phone app, which has no Python. `python blood/build.py` rebuilds it.
+  either league, and grows the random forests. It is made for the phone app, which has no Python. `python blood/build.py` rebuilds it.
 - `python blood/build.py --native` builds an optional library for this computer that runs the NFL
   model's team form, ratings and win chances. Without it, the same steps run in Python.
 
@@ -129,52 +126,30 @@ and goal week), every team's win chance, and for Blood also the first week's sco
 
 Adding up plays stays in Python: preparing the data for Blood takes as long as the work itself.
 
-### SEC Survival Planner
+### Survival Report
 
-The primary planning workflow combines rankings, score predictions, win probabilities, and pick'em optimization into one report.
+The best plan for the season, and one for getting through to a week you choose, each from the
+current week on. It keeps to the teams already used and the weeks that need two picks, shows
+the score distributions of the recommended games, and can replay an earlier week. The desktop
+version can be printed.
 
-It can:
+### Team Rankings
 
-- Plan from the current week through the end of the season
-- Optimize for a shorter target survival week
-- Respect previously used teams and double-pick weeks
-- Replay earlier weeks using only information available at that point
-- Show score distributions for recommended matchups
-- Export a print-friendly report
-
-### Score Predictor
-
-Estimates matchup scores and converts those predictions into score distributions and win probabilities.
-
-### SEC Weekly Rankings
-
-Ranks SEC teams using recent offensive and defensive performance.
-
-### Pick'em Optimizer
-
-Finds a season-long sequence of SEC picks while accounting for team reuse restrictions and required double-pick weeks.
+Each team's average predicted result against every other NFL or SEC team, played at both homes.
 
 ## Project Layout
 
-```text
-StockPig/
-├── app.py
-├── pages/
-│   ├── home.py
-│   ├── survival_planner.py
-│   ├── score_predictor_gpu.py
-│   ├── pickem_optimizer_gpu.py
-│   └── sec_ranking.py
-├── cfb_data.py          # downloads and keeps the season data
-├── predictor_core_gpu.py
-├── score_outcomes.py    # exact score and win probabilities
-├── stat_processing.py
-├── tests/
-├── assets/
-├── fantasy_football/
-├── pyproject.toml
-└── uv.lock
-```
+| Where | What |
+|---|---|
+| `app.py`, `pages/` | the desktop app |
+| `nfl_data.py`, `nfl_model.py`, `nfl_report.py` | the NFL's data, model and report |
+| `cfb_data.py`, `predictor_core_gpu.py`, `college_report.py` | the same for college (no GPU needed, despite the name) |
+| `score_outcomes.py`, `pickem.py`, `rankings.py` | win chances, plans and rankings for both |
+| `training.py`, `held_out.py`, `backtest.py`, `optimize.py` | training, testing on past weeks and searching for settings |
+| `android/` | the phone app |
+| `blood/` | the calculations shared with the phone |
+| `fantasy_football/`, `fantasy_transformer.py` | an unfinished fantasy-football model |
+| `tests/` | the tests |
 
 ## Training
 
@@ -214,12 +189,17 @@ checked again. Offline, the copies on disk are used.
 If a finished season is corrected, stop the app, delete that league's data folder and start
 it again. The page then says how many scores were corrected since you trained.
 
-Model outputs are analytical estimates, not sportsbook odds or guarantees of game outcomes.
-
-## Development Status
-
-StockPig is an actively developed personal analytics project. Features, model behavior, and interfaces may change as the project evolves.
-
 ## License
 
-See [`LICENSE`](LICENSE) for license information.
+StockPig is under the [MIT License](LICENSE). The parts it includes have their own:
+
+- **Football data**: [nflverse](https://github.com/nflverse/nflverse-data) and
+  [SportsDataverse](https://github.com/sportsdataverse/sportsdataverse-data), both
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). StockPig keeps only the columns it
+  needs and adds plays up by team and game.
+- **KaTeX**: MIT. Its fonts: SIL Open Font License 1.1.
+- **hyparquet** and **fzstd**, in the phone app: MIT.
+- **Blood**, the language of the calculation engine: MIT, with its own third-party notices.
+
+All the texts are in [`licenses.txt`](android/app/src/main/assets/licenses.txt), which the phone
+app shows under Licences in Settings.

@@ -14,6 +14,10 @@ val copyIn = tasks.register<Sync>("copyPlannerAndPack") {
     doFirst { require(index.exists()) { "Make the pack first: node android/make_pack.mjs" } }
 }
 
+// Release signing is read from ~/.gradle/gradle.properties, never from the repository.
+// Without it, assembleRelease makes an unsigned file.
+val storePath = providers.gradleProperty("stockpigStoreFile").orNull
+
 android {
     namespace = "io.github.benjamintollison.stockpig"
     compileSdk = 36
@@ -22,8 +26,25 @@ android {
         applicationId = "io.github.benjamintollison.stockpig"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.11.0"
+        versionCode = 13
+        versionName = "1.0.0"
+    }
+    signingConfigs {
+        if (storePath != null) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = providers.gradleProperty("stockpigStorePassword").get()
+                keyAlias = providers.gradleProperty("stockpigKeyAlias").get()
+                keyPassword = providers.gradleProperty("stockpigKeyPassword").get()
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isDebuggable = false
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

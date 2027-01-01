@@ -41,7 +41,7 @@ export async function open(answers, now) {
     document: { visibilityState: "visible", getElementById: id => find(body, e => e.attributes.id === id), createElement: t => new Element(t), createElementNS: (_, t) => new Element(t) },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
     katex: { render(tex, e) { e.append(tex); } },
-    fetch: async () => ({ arrayBuffer: async () => fs.readFileSync(new URL("blood/stockpig.wasm", root)) }),
+    fetch: async path => ({ text: async () => fs.readFileSync(new URL("android/app/src/main/assets/" + path, root), "utf8"), arrayBuffer: async () => fs.readFileSync(new URL("blood/stockpig.wasm", root)) }),
     setTimeout: (act, wait) => { timers.set(++ids, { act, at: clock + wait }); return ids; }, clearTimeout: id => timers.delete(id),
     Phone: { busy: on => busy.push(on), appearance: () => look.now, setAppearance: value => { look.now = value; } },
   };

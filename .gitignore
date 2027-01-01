@@ -5,3 +5,10 @@ models/
 .venv/
 # The Blood library for this computer (python blood/build.py --native)
 /blood/build/
+# Signing keys, and properties that could hold their passwords
+*.jks
+*.keystore
+*.p12
+*.pfx
+gradle.properties
+!/android/gradle.properties

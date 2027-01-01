@@ -1,7 +1,7 @@
 "use strict";
 /* The phone app's pages: for each league the week's predicted scores, the team rankings and a survival
    report. The numbers come from model/brain.js, which trains only when Train is pressed. Blood works out the plans, win
-   chances and score ranges here. Nothing about the person leaves the phone. */
+   chances and score ranges here. Models and settings stay on the phone. */
 
 const LEAGUES = { nfl: "NFL", college: "College" };
 const SOURCES = {
@@ -1258,6 +1258,19 @@ function teamDetail(d, row) {
 const APPEARANCES = [["phone", "Match phone"], ["light", "Light"], ["dark", "Dark"]];
 
 /** The look of the app, and each league's model and training. */
+/** Who made the parts of the app, with their full licences, read from the app when opened. */
+function licences() {
+  const show = async () => {
+    licences.text = await fetch("licenses.txt").then(found => found.text()).catch(() => "The licences couldn't be read. They are also in the app's source, in licenses.txt.");
+    if (inSettings) draw();
+  };
+  const source = ([name, address]) => h("a", { href: address }, name);
+  return h("details", { open: licences.open, ontoggle: e => { licences.open = e.target.open; if (licences.open && !licences.text) show(); } },
+    h("summary", null, "Licences"),
+    h("p.small", null, "Football data from ", source(SOURCES.nfl), " and ", source(SOURCES.college), ", both ", h("a", { href: "https://creativecommons.org/licenses/by/4.0/" }, "CC BY 4.0"),
+      ", cut down and added up by StockPig. The maths and typeface are KaTeX's."),
+    licences.text && h("pre.licences", null, licences.text));
+}
 function settingsPage() {
   const chosen = phone ? phone.appearance() : "phone";
   return [
@@ -1269,6 +1282,7 @@ function settingsPage() {
       state[name].problem && h("p.note", null, state[name].problem),
       reports[name] ? part(`${LEAGUES[name]}'s settings`, () => modelBox(name, reports[name])) : [state[name].loading && h("p", null, "Loading\u2026"), checkedLine(name)])),
     h("p.small", null, "Pick'em settings are in each league's survival report."),
+    licences(),
   ].flat();
 }
 const jump = y => window.scrollTo({ top: y, behavior: "instant" });

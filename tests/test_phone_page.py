@@ -318,6 +318,13 @@ class PhonePageTests(unittest.TestCase):
         wanted = self.results["search_questions"][-1][2]
         self.assertEqual((wanted["budget"], wanted["earlier"], wanted["from"][0]), (20, False, wanted["to"][0]))
 
+    def test_the_licences_can_be_read_in_the_settings(self):
+        before, opened, closed, again = self.results["licences"]
+        self.assertIn("CC BY 4.0", before)
+        self.assertNotIn("SIL OPEN FONT LICENSE", before)
+        self.assertIn("SIL OPEN FONT LICENSE Version 1.1", opened)
+        self.assertEqual(again, opened)
+
     def test_winners_are_shown_beside_the_error_but_not_used(self):
         by_trial, tapped, by_setting, text, old = self.results["graphs_of_search"]
         error, winners = by_trial

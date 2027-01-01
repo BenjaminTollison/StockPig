@@ -1,6 +1,6 @@
 # StockPig for Android
 
-The week's predicted scores, team rankings and survival reports for the NFL and the SEC, laid out as a
+The week's predicted scores, team rankings and survival reports for the NFL and college football, laid out as a
 short paper. Each league has its own tab with three pages: the Score Predictor, with each game's point
 distributions, the team rankings, and the survival report with the pick'em settings. The gear opens
 Settings: light or dark, and each league's training settings and Train button.
@@ -18,8 +18,8 @@ beside the actual scores.
   setting is tested on the phone, which says how long it will take before it starts.
 - New results load by themselves while the app is on screen, straight from nflverse and
   SportsDataverse. Each file is asked about at most every five minutes and ESPN's polls every hour,
-  and less often after a server refuses. Only the needed columns are downloaded. Nothing about the
-  person is sent.
+  and less often after a server refuses. Only the needed columns are downloaded. Models
+  and settings stay on the phone; GitHub and ESPN can see its IP address, as with any download.
 - A failed download, a stopped run, a saved piece the phone can't read back or closing the app midway leaves the last good data and model in use.
 
 ## Build
@@ -33,7 +33,27 @@ cd android
 ./gradlew :app:assembleDebug
 ```
 
-The result is `app/build/outputs/apk/debug/app-debug.apk`.
+The result is `app/build/outputs/apk/debug/app-debug.apk`, a test build. Use `:app:assembleRelease`
+for a release; the result is `app/build/outputs/apk/release/app-release.apk`.
+
+## Signing
+
+Release builds are signed when these properties are in `~/.gradle/gradle.properties`.
+Without them the result is `app-release-unsigned.apk`, which Android won't install.
+
+```
+stockpigStoreFile=/path/to/key.jks
+stockpigStorePassword=...
+stockpigKeyAlias=...
+stockpigKeyPassword=...
+```
+
+Never commit the key or its password, and keep a backup of both. Android only accepts an
+update signed with the same key as the installed app, so a lost key means everyone has to
+uninstall first. Test builds have another key: uninstall one before installing a release, and
+the other way round. Uninstalling removes the trained models and settings on the phone.
+
+`apksigner verify --print-certs app-release.apk` shows which key signed a file.
 
 ## Parts
 
@@ -45,7 +65,8 @@ The result is `app/build/outputs/apk/debug/app-debug.apk`.
 | `app/src/main/assets/model/learn.js`, `ranking.js` | training runs, and team rankings as in `rankings.py` |
 | `../blood/forest/`, `../blood/stockpig.wasm` | the random forest and other heavy arithmetic, in Blood |
 | `app/src/main/assets/lib/parquet.js` | reads the published files: hyparquet and fzstd (MIT), bundled with esbuild |
-| `app/src/main/assets/katex/` | KaTeX 0.19.6 (MIT licence), for the maths and the typeface |
+| `app/src/main/assets/katex/` | KaTeX 0.19.6 for the maths (MIT), and its fonts as the typeface (SIL Open Font License 1.1) |
+| `app/src/main/assets/licenses.txt` | every licence and data credit, shown under Licences in Settings |
 | `app/src/main/java/.../Appearance.java`, `assets/theme.js` | light and dark, for the page, the window and the system bars |
 | `app/src/main/res/mipmap-*` | the icon: `assets/StockPig-logo.png`, only resized |
 | `app/src/main/java/.../Remote.java` | the only network code: which files, how often, and byte ranges |
