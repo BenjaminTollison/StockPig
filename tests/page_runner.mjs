@@ -385,6 +385,24 @@ for (const more of [{ waiting: "Wild Card", over: false }, { waiting: null, over
   results.between.push((await open({ ...usual, report: league => pause[league] }, now)).text());
 }
 
+// The NFL's playoffs in the selector: before the bracket, with two rounds under way, after the Super Bowl, and last season's.
+results.playoffs = [];
+const bracket = await open(usual, now), options = () => bracket.all(e => e.tag === "option").map(e => e.textContent);
+results.playoff_options = options();
+await bracket.choose("Week", 100);
+results.playoffs.push(bracket.text());
+await bracket.choose("Week", 22);
+results.playoffs.push(bracket.text());
+await bracket.choose("Season", 2025);
+results.playoffs.push(bracket.text());
+const staged = async (week, games, missing, over = false) => {
+  const stage = structuredClone(file), rows = stage.nfl.games;
+  Object.assign(stage.nfl, { week, over, games: games.map(([number, final], i) => ({ ...rows[i], week: number, regular: false, neutral: number === 22, final })) });
+  stage.nfl.rounds[2026].forEach((round, i) => { round[2] = missing[i]; });
+  return (await open({ ...usual, report: league => stage[league] }, now)).text();
+};
+results.playoffs.push(await staged(19, [[19, [20, 17]], [19, null], [20, null]], [0, 3, 2, 1]), await staged(22, [[22, [20, 17]]], [0, 0, 0, 0], true));
+
 // What counts as a predicted game, and what the playoff rounds are called.
 const league_model = await import(new URL("college.js", model));
 const listed = (week, home, away, bowl, more) => ({ season: 2026, id: week * 1000 + home + away, week, home, away, home_team: "H" + home, away_team: "A" + away, sec: [home === 333, false], score: [null, null], start: week * 6048e5, neutral: true, bowl, fbs: [true, true], ...more });

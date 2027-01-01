@@ -74,7 +74,8 @@ uv sync --extra torch
 
 Predicted scores, win chances and score ranges for every game of an NFL week, regular
 season and playoffs, back to 2010. Pick a past week to see what would have been predicted
-at the time beside the real result.
+at the time beside the real result. The phone app also lists the playoffs of the season under
+way before the teams are known, all rounds together or one by one.
 
 Each past week is predicted from only the weeks before it, and those errors are the source
 of the win chances. The page shows them beside the betting line and the league average. In the

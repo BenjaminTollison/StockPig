@@ -257,6 +257,8 @@ async function report(league) {
     past: model.pastGames(p, saved?.made.tested || {}), old_method: !!saved && (saved.record.method || 1) !== learn.METHOD[league],
     used_text: learn.describe[league](used), ...(league === "nfl" ? model.nextRound(games, season, week) : {}),
   };
+  // By season, with the season under way always among them.
+  if (league === "nfl") out.rounds = Object.fromEntries([...new Set([season, ...out.past.map(game => game.season)])].map(year => [year, model.playoffs(games, year)]));
   // [season, week, name] of every week that can be looked back on.
   out.past_weeks = [...new Map(out.past.map(game => [game.season + "|" + game.week, [game.season, game.week, model.weekName(game.season, game.week)]])).values()];
   const names = Object.keys(model.LABELS).filter(name => !["home", "is_home", "rating", "opponent_rating"].includes(name));

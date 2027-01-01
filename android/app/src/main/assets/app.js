@@ -787,6 +787,33 @@ function bowlSections(d, games, open) {
   ];
 }
 
+/** The NFL's playoff games by round. Games whose teams aren't known yet are counted, without a date: the schedule has none. */
+function roundSections(d, view, open) {
+  const over = view.games.some(game => game.final), span = !view.games.length ? 1 : over ? 4 : 3, rows = [];
+  // The rounds span a month, so a weekday alone doesn't say when.
+  const when = game => (game.kickoff ? day(Date.parse(game.kickoff), { month: "short", day: "numeric", ...(view.season === d.season && { weekday: "short", hour: "numeric", minute: "2-digit" }) }) : "");
+  for (const [week, name, missing] of view.rounds) {
+    if (view.week === PLAYOFFS) rows.push(h("tr.group", null, h("th", { colspan: span, scope: "colgroup" }, name)));
+    rows.push(...view.games.filter(game => game.week === week).map(game => gameRow(d, game, open, over, when(game))));
+    if (missing) rows.push(h("tr", null, h("td", { colspan: span }, `${plural(missing, "game")}, teams to be decided`)));
+  }
+  const waiting = view.rounds.some(([, , missing]) => missing);
+  return section("Playoff games", table(view.games.length ? GAMES_CAPTION : "The games to come.", view.games.length ? gamesHeads(over) : ["Game"], rows),
+    waiting && h("p.small", null, "Games appear here by themselves, with predictions and graphs, once the league's schedule has their teams."));
+}
+
+/** How the model did on every playoff game it was tested on: few, so a wide range. */
+function playoffRecord(d) {
+  const done = [...d.past.map(game => [game.season, game]), ...d.games.map(game => [d.season, game])].filter(([season, game]) => game.final && game.expected && game.week >= (d.rounds[season]?.[0][0] ?? Infinity));
+  if (!done.length) return "";
+  const n = done.length, right = done.filter(([, game]) => wasRight(d, game)).length, seasons = [...new Set(done.map(([season]) => season))].sort();
+  const off = done.reduce((sum, [, game]) => sum + Math.abs(game.final[0] - game.expected[0]) + Math.abs(game.final[1] - game.expected[1]), 0) / (2 * n);
+  // Wilson's 95% interval.
+  const z = 1.96, share = right / n, middle = (share + z * z / (2 * n)) / (1 + z * z / n), half = z * Math.sqrt(share * (1 - share) / n + z * z / (4 * n * n)) / (1 + z * z / n);
+  return section("The model in past playoffs", h("p", null, `On ${plural(n, "playoff game")} from the ${listed(seasons.map(String))} ${seasons.length > 1 ? "seasons" : "season"}, a team's score was off by ${fixed(off, 1)} points on average, and the likelier team won ${right} (${Math.round(100 * share)}%).`),
+    h("p.small", null, `That is few games: the true share of winners could be anywhere from ${Math.round(100 * (middle - half))}% to ${Math.round(100 * (middle + half))}%.`));
+}
+
 /** This week's games or, when it has none, those of the next week that does. */
 function weekShown(d) {
   const week = Math.min(...d.games.map(g => g.week).filter(w => w >= d.week));
@@ -800,31 +827,43 @@ const chosen = { nfl: null, college: null };
 const shows = { nfl: "all", college: "all" };
 const SHOWS = { all: "All", sec: "SEC", playoff: "Playoff" };
 
+/** In the selector, the NFL's playoff rounds together. */
+const PLAYOFFS = 100;
+/** A season's playoff rounds: [week, name, games without teams yet]. Seasons gone by only have what was played. */
+const roundsOf = (d, season) => (d.rounds?.[season] || []).filter(([week]) => season === d.season || d.past.some(game => game.season === season && game.week === week));
+/** Whether the regular season is over, also while the first round is still to be announced. */
+const inPlayoffs = d => !!d.rounds && (d.week >= d.rounds[d.season][0][0] || !!d.waiting || !!d.over);
+
 /** What the Score Predictor shows. In the bowls, week 0 is "now": every game to come, and this week's results. */
 function viewOf(d) {
   const all = [...d.past, ...d.games.map(game => ({ game, season: d.season, week: game.week }))], of = item => item.game || item;
-  const now = { season: d.season, week: d.postseason ? 0 : d.games.length ? weekShown(d).week : d.week };
+  const now = { season: d.season, week: d.postseason ? 0 : inPlayoffs(d) ? PLAYOFFS : d.games.length ? weekShown(d).week : d.week };
   const { season, week } = chosen[league] || now, inSeason = all.filter(item => item.season === season);
+  const rounds = roundsOf(d, season), opening = rounds[0]?.[0] ?? Infinity;
   const label = number => {
+    if (number === PLAYOFFS) return "Playoffs";
+    if (number >= opening) return rounds.find(([each]) => each === number)?.[1] || d.week_names[number];
     const games = inSeason.filter(item => item.week === number).map(of), days = games.filter(game => game.bowl && game.kickoff).map(game => Date.parse(game.kickoff));
     if (!days.length) return (season === d.season && d.week_names[number]) || d.past_weeks.find(([s, w]) => s === season && w === number)?.[2] || `Week ${number}`;
     const [first, last] = [Math.min(...days), Math.max(...days)].map(at => day(at, { month: "short", day: "numeric" })), [month, date] = last.split(" ");
     return `Bowls, ${first === last ? first : `${first} to ${first.startsWith(month) ? date : last}`}`;
   };
-  const weeks = [...new Set([...inSeason.map(item => item.week), ...(season === d.season && now.week ? [now.week] : [])])].sort((a, b) => a - b).map(number => [number, label(number) + (season === d.season && number === now.week ? " (now)" : "")]);
+  const weeks = [...new Set([...inSeason.map(item => item.week), ...(season === d.season && now.week ? [now.week] : []), ...(rounds.length ? [PLAYOFFS] : []), ...rounds.map(([number]) => number)])]
+    // All rounds together come before the first of them.
+    .sort((a, b) => (a === PLAYOFFS ? opening - .5 : a) - (b === PLAYOFFS ? opening - .5 : b)).map(number => [number, label(number) + (season === d.season && number === now.week ? " (now)" : "")]);
   if (season === d.season && d.postseason) weeks.unshift([0, "Now: all to come"]);
   const isNow = season === d.season && week === now.week;
   const late = d.past.filter(game => game.season === d.season && !game.final && game.bowl);
-  const games = week === 0 ? [...late, ...d.games] : inSeason.filter(item => item.week === week).map(of);
+  const games = week === 0 ? [...late, ...d.games] : inSeason.filter(item => (week === PLAYOFFS ? item.week >= opening : item.week === week)).map(of);
   return {
-    season, week, now, isNow, weeks, games, seasons: [...new Set(all.map(item => item.season))].sort((a, b) => b - a),
+    season, week, now, isNow, weeks, games, rounds: rounds.filter(([number]) => week === PLAYOFFS || week === number), playoffs: week >= opening, seasons: [...new Set(all.map(item => item.season))].sort((a, b) => b - a),
     label: week === 0 ? "Bowls and Playoffs" : label(week), bowls: games.some(game => game.bowl), tested: games.some(game => game.seen),
   };
 }
 
 function weekSelector(d, view) {
   const go = (season, week) => { chosen[league] = season === view.now.season && week === view.now.week ? null : { season, week }; picked[league] = null; draw(); };
-  const last = season => Math.max(...d.past.filter(game => game.season === season).map(game => game.week));
+  const last = season => (roundsOf(d, season).length ? PLAYOFFS : Math.max(...d.past.filter(game => game.season === season).map(game => game.week)));
   return h("div.choices.week", null, h("div.row", null,
     select("Season", view.season, view.seasons.map(season => [season, String(season)]), season => (season === d.season ? go(season, view.now.week) : go(season, last(season)))),
     select("Week", view.week, view.weeks, week => go(view.season, week))),
@@ -1002,9 +1041,9 @@ function abstract(d, view) {
   }).sort((a, b) => b.p - a.p);
   if (!sure.length) return "";
   const over = sure.filter(({ game }) => game.final), ahead = sure.filter(({ game }) => !started(game)), last = ahead.at(-1), n = sure.length;
-  const right = over.filter(({ game }) => wasRight(d, game)).length, kind = view.bowls ? "bowl and playoff game" : league === "nfl" ? "NFL game" : "SEC game";
+  const right = over.filter(({ game }) => wasRight(d, game)).length, kind = view.bowls ? "bowl and playoff game" : view.playoffs ? "NFL playoff game" : league === "nfl" ? "NFL game" : "SEC game";
   return h("div.abstract", null, h("b", null, "Abstract"), view.week === 0 ? `We predict ${plural(n, kind)} from every conference.`
-    : view.tested ? `We test the model on ${plural(n, kind)} from ${view.label.replace(/^Bowls, /, "")}${view.season === d.season ? "" : `, ${view.season}`}, ${n > 1 ? "each " : ""}predicted only from earlier games.` : `We predict ${plural(n, kind)} in ${view.label}.`,
+    : view.tested && !ahead.length ? `We test the model on ${plural(n, kind)} from ${view.week === PLAYOFFS ? view.season : `${view.playoffs ? "the " : ""}${view.label.replace(/^Bowls, /, "")}${view.season === d.season ? "" : `, ${view.season}`}`}, ${n > 1 ? "each " : ""}predicted only from earlier games.` : `We predict ${plural(n, kind)}${view.week === PLAYOFFS ? "" : ` in the ${view.label}`.replace("the Week", "Week")}.`,
     over.length > 0 && (n === 1 ? ` The likelier team ${right ? "won" : "didn't win"}.` : ` ${over.length === n ? "All" : over.length} ${over.length === 1 ? "is" : "are"} finished, and the likelier team won ${right || "none"}.`),
     ahead.length > 0 && ` The surest winner ${ahead.length < n ? "still to play " : ""}is ${fullName(d, ahead[0].team)} over ${fullName(d, ahead[0].other)} (${percent(ahead[0].p)})`
       + (ahead.length > 1 ? `; the closest game is ${fullName(d, last.team)} against ${fullName(d, last.other)} (${percent(last.p)}).` : "."));
@@ -1027,8 +1066,8 @@ function scoresPage(d) {
     view.tested && h("p.small", null, `Each past week was predicted by a forest that had seen only earlier games, with the settings the model was trained with: ${d.used_text}.`,
       Object.keys(d.used).some(key => d.used[key] !== d.settings[key]) && " The settings saved since then aren't in use until you train."),
     missing && h("p.small", null, can.length ? "A dash means there is no stored prediction for the game." : "The app has no stored predictions for this week. Training works out the past weeks it can: each needs enough games before it."),
-    view.week === 0 ? bowlSections(d, games, open) : section(view.isNow ? "This week's games" : "Games", games.length ? [view.isNow && noGames(d, view.week), gamesTable(d, games, open)] : h("p", null, view.isNow ? "No more games are listed this season." : "No games are listed.")),
-    weekSummary(d, view),
+    view.week === 0 ? bowlSections(d, games, open) : view.playoffs ? roundSections(d, view, open) : section(view.isNow ? "This week's games" : "Games", games.length ? [view.isNow && noGames(d, view.week), gamesTable(d, games, open)] : h("p", null, view.isNow ? "No more games are listed this season." : "No games are listed.")),
+    weekSummary(d, view), view.playoffs && playoffRecord(d),
     open && h("div", { id: "graphs" }, section("Point distributions",
       h("div.choices", null, select("Game", listed.indexOf(open), listed.map((g, i) => [i, `${fullName(d, g.away)} ${g.neutral ? "vs" : "at"} ${fullName(d, g.home)}`]), i => { picked[league] = listed[i].game_id; draw(); })),
       detail(d, open))),

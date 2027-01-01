@@ -71,6 +71,9 @@ def league(name: str) -> dict:
         },
     }
     if nfl:
+        # Six, four, two and one games to come; of last season only the Super Bowl is listed.
+        names = ("Wild Card", "Divisional", "Conference Championships", "Super Bowl")
+        made["rounds"] = {season: [[19 + i, name, games] for i, (name, games) in enumerate(zip(names, sizes))] for season, sizes in (("2025", (0, 0, 0, 0)), ("2026", (6, 4, 2, 1)))}
         made["range_held"] = 0.8
         made["by_season"] = [{"Season": "2026", "This model": 7.0, "Betting line": 6.9, "League average": 8.0, "Games": 30}]
         made["calibration"] = [{"Average chance": 0.4, "Actually won": 0.5, "Games": 30}]
@@ -160,7 +163,7 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("A dash means there is no stored prediction", week)
         # Off by 6, 10, 14 and 6 points; the game without a prediction doesn't count.
         self.assertRegex(summary, r"Games 2 2 .* 9\.0 9\.0 .* 1 \(50%\) 1 \(50%\)")
-        self.assertIn("Super Bowl, 2025", super_bowl)
+        self.assertIn("NFL Score Predictor, Playoffs, 2025", super_bowl)
         self.assertIn("The likelier team won.", super_bowl)
         self.assertIn("the 25 games tested before this one", super_bowl)
         # The actual result is marked for both teams and the margin, even beyond any past error.
@@ -179,6 +182,28 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("trained by an earlier version of the app", self.results["aged"])
         self.assertNotIn("decision trees", self.results["aged"])
         self.assertIn("decision trees", self.results["weeks"][0])
+
+    def test_the_playoffs_are_in_the_selector(self):
+        options = self.results["playoff_options"]
+        at = options.index("Playoffs")
+        self.assertEqual(options[at - 1:at + 5], ["Week 18", "Playoffs", "Wild Card", "Divisional", "Conference Championships", "Super Bowl"])
+        before, final, last, middle, after = self.results["playoffs"]
+        self.assertIn("NFL Score Predictor, Playoffs, 2026", before)
+        self.assertRegex(before, r"Wild Card 6 games, teams to be decided Divisional 4 games, teams to be decided Conference Championships 2 games, teams to be decided Super Bowl 1 game, teams to be decided")
+        self.assertIn("On 1 playoff game from the 2025 season", before)
+        self.assertIn("NFL Score Predictor, Super Bowl, 2026", final)
+        self.assertNotIn("4 games, teams to be decided", final)
+        # Last season's: played, so nothing is left to be decided.
+        self.assertIn("NFL Score Predictor, Playoffs, 2025", last)
+        self.assertIn("We test the model on 1 NFL playoff game from 2025", last)
+        self.assertRegex(last, r"Final Super Bowl Team N1 vs Team N0 .*50")
+        self.assertNotIn("to be decided", last)
+        # It opens on the playoffs, with the games known so far beside those that aren't.
+        self.assertIn("NFL Score Predictor, Playoffs, 2026", middle)
+        self.assertRegex(middle, r"Wild Card Team .* Divisional Team .* 3 games, teams to be decided Conference Championships 2 games")
+        self.assertIn("We predict 3 NFL playoff games.", middle)
+        self.assertIn("The season is over.", after)
+        self.assertNotIn("to be decided", after)
 
     def test_between_two_playoff_rounds(self):
         self.assertIn("Week 17 is over, and the Wild Card matchups aren't out yet.", self.results["between"][0])

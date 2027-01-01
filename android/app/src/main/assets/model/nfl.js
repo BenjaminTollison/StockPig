@@ -363,8 +363,16 @@ export function pastGames(p, tested) {
 export function nextRound(games, season, week) {
   const listed = games.filter(game => game.season === season), last = regularWeeks(season) + ROUNDS.length;
   if (week < regularWeeks(season) || listed.some(game => game.week > week || game.home_score === null)) return { waiting: null, over: false };
+  // A round isn't over while some of its games are still to be listed.
+  if (playoffs(games, season).some(([round, , missing]) => round <= week && missing)) return { waiting: null, over: false };
   return week >= last ? { waiting: null, over: true } : { waiting: weekName(season, week + 1), over: false };
 }
+
+/** Each playoff round of a season: [week, name, games whose teams the league hasn't announced]. */
+export const playoffs = (games, season) => ROUNDS.map((name, i) => {
+  const week = regularWeeks(season) + 1 + i, listed = games.filter(game => game.season === season && game.week === week).length;
+  return [week, name === "Conference" ? "Conference Championships" : name, Math.max([season >= 2020 ? 6 : 4, 4, 2, 1][i] - listed, 0)];
+});
 
 /** Final scores known entering the week, by game: what a saved model remembers having seen. */
 export function results(p) {

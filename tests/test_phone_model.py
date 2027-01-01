@@ -109,7 +109,14 @@ class PhoneModelTests(unittest.TestCase):
     def test_the_playoffs_of_2025_follow_by_themselves(self):
         run = subprocess.run(["node", ROOT / "tests" / "playoff_replay.mjs", nfl_data.files([2025])[0]], capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(json.loads(run.stdout), [
+        found = json.loads(run.stdout)
+        # A round listed only in part isn't over.
+        self.assertEqual(found.pop(), [19, None, False, [5, 4, 2, 1]])
+        # Games still without teams, by round.
+        self.assertEqual([each.pop() for each in found], [
+            [6, 4, 2, 1], [0, 4, 2, 1], [0, 4, 2, 1], [0, 0, 2, 1], [0, 0, 2, 1], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 0], [0, 0, 0, 0],
+        ])
+        self.assertEqual(found, [
             # After the round, before the next is listed, and once it is.
             [18, "Wild Card", False], [19, None, False], [19, "Divisional", False], [20, None, False], [20, "Conference", False],
             [21, None, False], [21, "Super Bowl", False], [22, None, False], [22, None, True],
