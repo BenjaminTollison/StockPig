@@ -1,51 +1,17 @@
-// Runs the phone's model/brain.js on the shipped files with a made-up phone around it: storage in memory
-// and quick stand-ins for the forests. For tests/test_phone_trials.py.
+// Backtests and searches in the phone's model/brain.js (see brain.mjs), with quick stand-ins for the
+// forests. For tests/test_phone_trials.py.
 import fs from "node:fs";
 
-const assets = new URL("../android/app/src/main/assets/", import.meta.url), pack = new URL("../android/pack/", import.meta.url);
-const kept = { files: {}, held: {}, models: {}, settings: {} }, broken = new Set(), writes = [];
-let onWrite = () => {}, asked = 0, grown = 0, stopped = false;
-const later = answer => { const request = {}; setImmediate(() => answer(request)); return request; };
-const good = (request, value) => { request.result = value; request.onsuccess(); };
-const kinds = kind => ({
-  getAllKeys: () => later(request => good(request, Object.keys(kept[kind]))),
-  put: (value, key) => { kept[kind][key] = structuredClone(value); writes.push(key); onWrite(key, value); },
-  delete: key => { delete kept[kind][key]; },
-  get: key => later(request => broken.has(key) ? (request.error = new Error("Failed to read"), request.onerror()) : good(request, kept[kind][key])),
-});
-globalThis.indexedDB = { open: () => later(request => good(request, {
-  transaction() { const change = { objectStore: kinds }; setImmediate(() => change.oncomplete?.()); return change; },
-})) };
-globalThis.fetch = async path => {
-  const name = String(path);
-  if (name.startsWith("/remote/")) return { json: async () => ({ state: "failed", problem: "no connection", checked: 0 }) };
-  const file = name.endsWith("stockpig.wasm") ? new URL("../blood/stockpig.wasm", import.meta.url) : new URL(name.replace("../pack/", ""), pack);
-  return { arrayBuffer: async () => fs.readFileSync(file), json: async () => JSON.parse(fs.readFileSync(file)) };
-};
-console.warn = () => {};
+import { assets, broken, kept, open, pack, phone } from "./brain.mjs";
+
+let grown = 0, stopped = false;
 // A guess that depends a little on the inputs, so that settings differ.
 const grow = ({ y, asked: x, rules }) => {
   const n = y.length, width = x.length / (Math.round(x.length / 17) || 1), centre = y.reduce((sum, value) => sum + value, 0) / n, out = new Float64Array(Math.round(x.length / width));
   grown++;
   return { predicted: out.map((_, i) => centre + 3 * Math.sin(x[Math.floor(i * width)] + rules.trees)) };
 };
-globalThis.onmessage = null;
-const waiting = new Map();
-globalThis.postMessage = message => {
-  if (message.hire) {
-    message.port.onmessage = ({ data: { id, job } }) => message.port.postMessage({ id, result: grow(job) });
-    return;
-  }
-  if (message.fire || message.progress) return;
-  const { resolve, reject } = waiting.get(message.id);
-  if (message.error) reject(new Error(message.error)); else resolve(message.result);
-};
-/** The brain as after the app was opened again: it reads everything kept anew. */
-async function open() {
-  await import(new URL(`model/brain.js?${++asked}`, assets));
-  const hear = globalThis.onmessage;
-  return (name, ...args) => new Promise((resolve, reject) => { const id = ++asked; waiting.set(id, { resolve, reject }); hear({ data: { id, name, args } }); });
-}
+phone.grow = grow;
 const failure = promise => promise.then(() => null, error => error.message);
 
 const out = {}, trial = { history_games: 16, half_life_games: 3, train_seasons: 3 }, frame = { from: [2026, 1], to: [2026, 16], budget: 8, earlier: false };
@@ -71,9 +37,9 @@ out.unreadable = [(await ask("trials", "nfl")).unreadable, await failure(ask("ba
 broken.clear();
 
 // Stop, while the last answer is being stored.
-onWrite = key => { if (!stopped && key !== "trials-nfl") { stopped = true; ask("stop"); } };
+phone.onWrite = key => { if (!stopped && key !== "trials-nfl") { stopped = true; ask("stop"); } };
 out.stopped = [await failure(ask("backtest", "nfl", { ...trial, history_games: 31 })), JSON.stringify(kept.settings["trials-nfl"]) === list];
-onWrite = () => {};
+phone.onWrite = () => {};
 
 // A search, then the same one with everything known already, stopped after its second trial.
 await ask("optimize", "nfl", frame);
@@ -82,13 +48,13 @@ out.search = { trials: whole.trials.length, verdict: whole.result.verdict, corre
 const again = async limit => {
   const lengths = [], count = grown;
   let over = false;
-  onWrite = (key, value) => {
+  phone.onWrite = (key, value) => {
     if (key !== "best-nfl") return;
     lengths.push(value.result ? "result" : value.trials.length);
     if (value.trials.length === limit && !over) { over = true; ask("stop"); }
   };
   const why = await failure(ask("optimize", "nfl", frame));
-  onWrite = () => {};
+  phone.onWrite = () => {};
   return [why, lengths, grown - count];
 };
 out.finished_stays = await again(0);
@@ -100,9 +66,9 @@ out.longer_stays = await again(5);
 delete kept.settings["best-nfl"];
 delete kept.settings["tried-nfl"];
 const early = { ...frame, to: [2026, 12] };
-onWrite = (key, value) => { if (key === "best-nfl" && value.trials.length === 4) ask("stop"); };
+phone.onWrite = (key, value) => { if (key === "best-nfl" && value.trials.length === 4) ask("stop"); };
 await failure(ask("optimize", "nfl", early));
-onWrite = () => {};
+phone.onWrite = () => {};
 out.counted = [kept.settings["best-nfl"].trials.length, kept.settings["tried-nfl"].names.length];
 broken.add("tried-nfl");
 out.ledger = [(await ask("trials", "nfl")).unreadable, await failure(ask("optimize", "nfl", early)), kept.settings["tried-nfl"].names.length];

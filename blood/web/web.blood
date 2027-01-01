@@ -20,6 +20,8 @@ pub fn plan(body: [u8], mut out: [u8]) -> u64 { deliver(planner.plan(body), mut 
 @export("stockpig_game")
 pub fn game(body: [u8], mut out: [u8]) -> u64 { deliver(planner.game(body), mut out) }
 
+@export("stockpig_outcomes")
+pub fn outcomes(body: [u8], mut out: [u8]) -> u64 { deliver(planner.chances(body), mut out) }
 
 @export("stockpig_form")
 pub fn form(team: [u32], known: [u8], played: [f64], weights: [f64], teams: u64, minimum: u64, mut out: [f64]) {

@@ -205,6 +205,26 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("The season is over.", after)
         self.assertNotIn("to be decided", after)
 
+    def test_one_failing_game_or_part_leaves_the_rest(self):
+        one, every = self.results["broken"]
+        scores, rankings, survival, settings = one
+        self.assertIn("The win chances couldn't be worked out.", scores)
+        self.assertIn("We predict 1 NFL game in Week 17.", scores)
+        self.assertRegex(scores, r"How good is it\?.*Method")
+        self.assertIn("The model beside the actual ranking", rankings)
+        # The plan needs every game, so it can't be made, and says why.
+        self.assertIn("The pick'em plan couldn't be shown: Scores and errors must be ordinary point values.", survival)
+        self.assertIn("Each team only once a season", survival)
+        self.assertIn("NFL model and training", settings)
+        scores, rankings, survival, settings = every
+        self.assertEqual(scores.count("The win chances couldn't be worked out."), 2)
+        self.assertRegex(scores, r"Season .* Week .*How good is it\?.*Method")
+        self.assertIn("The model beside the actual ranking", rankings)
+        self.assertIn("couldn't be shown", survival)
+        self.assertIn("NFL model and training", settings)
+        for text in (*one, *every):
+            self.assertNotIn("This page couldn't", text)
+
     def test_between_two_playoff_rounds(self):
         self.assertIn("Week 17 is over, and the Wild Card matchups aren't out yet.", self.results["between"][0])
         self.assertIn("The season is over.", self.results["between"][1])

@@ -62,6 +62,15 @@ function table(caption, heads, rows, options = {}) {
       h("thead", null, h("tr", null, heads.map((x, i) => cell("th", x, i)))),
       h("tbody", null, rows.map(row => row instanceof Element ? row : h("tr", null, row.map((x, i) => cell("td", x, i))))))));
 }
+/** One part of a page. If it can't be drawn, the rest is still shown, and it says what went wrong. */
+function part(name, make) {
+  try { return make(); } catch (error) { return failed(name, error); }
+}
+function failed(name, error) {
+  console.error(error);
+  return h("div.note", null, h("p", null, `${name} couldn't be shown: ${String(error.message || error).replace(/\.$/, "")}. Everything else still works.`),
+    h("p", null, "Other training settings may help. ", h("button.link", { onclick: () => openSettings(league) }, "Open Settings")));
+}
 function section(title, ...content) {
   return h("section", null, h("h2", null, h("span.n", null, String(++section.count)), title), content);
 }
@@ -97,14 +106,14 @@ function blood(name, request) {
 
 /** The errors behind a game's chances: for a past game, only those known before it. */
 function residuals(d, game) {
-  const paired = game?.seen ? d.errors.slice(0, game.seen) : d.errors;
-  // In a bowl or Super Bowl neither side is at home, so each error pair counts both ways round.
-  return { paired: game?.neutral && !game.regular ? [...paired, ...paired.map(([home, away]) => [away, home])] : paired, all: game?.seen ? [] : d.all_errors || [] };
+  return { paired: game?.seen ? d.errors.slice(0, game.seen) : d.errors, all: game?.seen ? [] : d.all_errors || [] };
 }
+/** In a bowl or Super Bowl neither side is at home, so each error pair counts both ways round. */
+const bothWays = game => !!game.neutral && !game.regular;
 // Worked out once per report, and kept apart from it.
 const remembered = new WeakMap();
 function memory(d) {
-  if (!remembered.has(d)) remembered.set(d, { names: new Map(d.teams.map(t => [t.id, t.short])), outcomes: new Map() });
+  if (!remembered.has(d)) remembered.set(d, { names: new Map(d.teams.map(t => [t.id, t.short])), outcomes: new Map(), chances: new Map() });
   return remembered.get(d);
 }
 const nameOf = (d, id) => memory(d).names.get(id) || (d.others || {})[id] || id;
@@ -114,11 +123,29 @@ function outcome(d, game) {
   const known = memory(d).outcomes;
   if (!known.has(game.game_id)) {
     known.set(game.game_id, blood("stockpig_game", {
-      expected_home: game.expected[0], expected_away: game.expected[1], residuals: residuals(d, game),
+      expected_home: game.expected[0], expected_away: game.expected[1], both_ways: bothWays(game), residuals: residuals(d, game),
     }));
   }
   return known.get(game.game_id);
 }
+
+/** The home and away win chances alone, or null if they can't be worked out. A season's games are done in one go. */
+function chancesOf(d, game) {
+  const known = memory(d).chances;
+  if (!known.has(game.game_id)) {
+    const work = games => blood("stockpig_outcomes", {
+      residuals: residuals(d), games: games.map(each => [each.expected[0], each.expected[1], each.seen || 0, bothWays(each)]),
+    }).forEach((chances, i) => known.set(games[i].game_id, chances));
+    const games = (game.season ? d.past.filter(each => each.season === game.season) : d.games).filter(each => each.expected);
+    try { work(games); } catch {
+      // One bad game doesn't take the others with it.
+      for (const each of games) try { work([each]); } catch (error) { console.error(error); known.set(each.game_id, null); }
+    }
+  }
+  return known.get(game.game_id);
+}
+/** Whether a game has a prediction and win chances. */
+const predicted = (d, game) => !!game.expected && !!chancesOf(d, game);
 
 function makePlan(d, choice) {
   const request = {
@@ -741,7 +768,7 @@ const pick = game => { picked[league] = game.game_id; draw(); document.getElemen
 /** The week's games, one line for each team, the away team first. */
 /** Whether the likelier team won a finished game. */
 function wasRight(d, game) {
-  const { home, away } = outcome(d, game), first = home.win_probability >= away.win_probability ? 0 : 1;
+  const [home, away] = chancesOf(d, game), first = home >= away ? 0 : 1;
   return game.final[first] > game.final[1 - first];
 }
 const two = (a, b) => [h("div", null, a), h("div", null, b)];
@@ -750,14 +777,18 @@ const gamesHeads = over => ["Game", "Points", "Wins", ...(over ? ["Final"] : [])
 
 /** One game's row. A game from before this model's week has no prediction, so no graphs either. */
 function gameRow(d, game, open, over, when = kickoffText(game)) {
-  const teams = two(fullName(d, game.away), `${game.neutral ? "vs" : "at"} ${fullName(d, game.home)}`), chances = game.expected && outcome(d, game);
+  const teams = two(fullName(d, game.away), `${game.neutral ? "vs" : "at"} ${fullName(d, game.home)}`), chances = game.expected && chancesOf(d, game);
   const about = h("div.small", null, [game.bowl, game.conferences?.join(" vs "), when].filter(Boolean).join(". "), !game.final && started(game) && ", under way or awaiting its score",
     game.final && chances && (wasRight(d, game) ? ". Likelier team won" : ". Likelier team didn't win"));
   const numbers = (away, home) => h("td.num", null, two(away, home)), final = over && (game.final ? numbers(String(game.final[1]), String(game.final[0])) : h("td"));
-  if (!chances) return h("tr", null, h("td", null, teams, about), numbers("\u2013", "\u2013"), numbers("\u2013", "\u2013"), final);
+  if (!chances) {
+    if (game.expected) about.append(" The win chances couldn't be worked out.");
+    const points = game.expected ? [1, 0].map(i => fixed(game.expected[i], 1)) : ["\u2013", "\u2013"];
+    return h("tr", null, h("td", null, teams, about), numbers(...points), numbers("\u2013", "\u2013"), final);
+  }
   return h("tr.open-me" + (game === open ? ".chosen" : ""), { onclick: () => pick(game) },
     h("td", null, h("button", { "aria-label": `Graphs for ${matchup(d, game)}`, onclick: e => { e.stopPropagation(); pick(game); } }, teams), about),
-    numbers(fixed(game.expected[1], 1), fixed(game.expected[0], 1)), numbers(percent(chances.away.win_probability), percent(chances.home.win_probability)), final);
+    numbers(fixed(game.expected[1], 1), fixed(game.expected[0], 1)), numbers(percent(chances[1]), percent(chances[0])), final);
 }
 function gamesTable(d, games, open) {
   const over = games.some(game => game.final);
@@ -804,7 +835,7 @@ function roundSections(d, view, open) {
 
 /** How the model did on every playoff game it was tested on: few, so a wide range. */
 function playoffRecord(d) {
-  const done = [...d.past.map(game => [game.season, game]), ...d.games.map(game => [d.season, game])].filter(([season, game]) => game.final && game.expected && game.week >= (d.rounds[season]?.[0][0] ?? Infinity));
+  const done = [...d.past.map(game => [game.season, game]), ...d.games.map(game => [d.season, game])].filter(([season, game]) => game.final && predicted(d, game) && game.week >= (d.rounds[season]?.[0][0] ?? Infinity));
   if (!done.length) return "";
   const n = done.length, right = done.filter(([, game]) => wasRight(d, game)).length, seasons = [...new Set(done.map(([season]) => season))].sort();
   const off = done.reduce((sum, [, game]) => sum + Math.abs(game.final[0] - game.expected[0]) + Math.abs(game.final[1] - game.expected[1]), 0) / (2 * n);
@@ -875,7 +906,7 @@ function weekSelector(d, view) {
 function weekSummary(d, view) {
   const season = [...d.past.filter(game => game.season === view.season), ...(view.season === d.season ? d.games : [])];
   const sum = games => {
-    const done = games.filter(game => game.final && game.expected);
+    const done = games.filter(game => game.final && predicted(d, game));
     if (!done.length) return null;
     const off = done.reduce((total, game) => total + Math.abs(game.final[0] - game.expected[0]) + Math.abs(game.final[1] - game.expected[1]), 0) / (2 * done.length);
     const right = done.filter(game => wasRight(d, game)).length;
@@ -1035,9 +1066,9 @@ function scheduleSection(d) {
 const teamName = (d, id) => d.teams.find(t => t.id === id).name;
 
 function abstract(d, view) {
-  const sure = view.games.filter(game => game.expected).map(g => {
-    const { home, away } = outcome(d, g), first = home.win_probability >= away.win_probability;
-    return { game: g, p: Math.max(home.win_probability, away.win_probability), team: first ? g.home : g.away, other: first ? g.away : g.home };
+  const sure = view.games.filter(game => predicted(d, game)).map(g => {
+    const [home, away] = chancesOf(d, g), first = home >= away;
+    return { game: g, p: Math.max(home, away), team: first ? g.home : g.away, other: first ? g.away : g.home };
   }).sort((a, b) => b.p - a.p);
   if (!sure.length) return "";
   const over = sure.filter(({ game }) => game.final), ahead = sure.filter(({ game }) => !started(game)), last = ahead.at(-1), n = sure.length;
@@ -1056,22 +1087,22 @@ function scoresPage(d) {
   const name = bowls => `${league === "nfl" ? "NFL" : bowls ? "College Football" : "SEC Football"} Score Predictor`;
   if (!d.record) return [title(`${name(d.postseason)}, ${d.postseason ? "Bowls and Playoffs" : d.week_names[d.schedule_week ?? d.week]}, ${d.season}`), modelLine(d), scheduleSection(d)];
   const view = viewOf(d), some = view.bowls && league === "college" ? shows.college : "all", games = view.games.filter(game => some === "all" || game[some]);
-  const can = games.filter(game => game.expected), listed = view.week === 0 ? [...can.filter(g => !g.final), ...can.filter(g => g.final)] : can;
+  const can = games.filter(game => predicted(d, game)), listed = view.week === 0 ? [...can.filter(g => !g.final), ...can.filter(g => g.final)] : can;
   const open = listed.find(g => g.game_id === picked[league]) || listed.find(g => !started(g)) || listed[0];
   const missing = games.some(game => !game.expected);
   return [
-    title(`${name(view.bowls)}, ${view.label}, ${view.season}`), abstract(d, view), weekSelector(d, view), modelLine(d),
+    title(`${name(view.bowls)}, ${view.label}, ${view.season}`), part("The abstract", () => abstract(d, view)), weekSelector(d, view), part("The model's details", () => modelLine(d)),
     view.isNow && d.waiting && h("p.note", null, `${d.week_names[d.week]} is over, and the ${d.waiting} matchups aren't out yet. They appear here by themselves once the league's schedule has them.`),
     view.isNow && d.over && h("p.note", null, "The season is over."),
     view.tested && h("p.small", null, `Each past week was predicted by a forest that had seen only earlier games, with the settings the model was trained with: ${d.used_text}.`,
       Object.keys(d.used).some(key => d.used[key] !== d.settings[key]) && " The settings saved since then aren't in use until you train."),
     missing && h("p.small", null, can.length ? "A dash means there is no stored prediction for the game." : "The app has no stored predictions for this week. Training works out the past weeks it can: each needs enough games before it."),
-    view.week === 0 ? bowlSections(d, games, open) : view.playoffs ? roundSections(d, view, open) : section(view.isNow ? "This week's games" : "Games", games.length ? [view.isNow && noGames(d, view.week), gamesTable(d, games, open)] : h("p", null, view.isNow ? "No more games are listed this season." : "No games are listed.")),
-    weekSummary(d, view), view.playoffs && playoffRecord(d),
+    part("The games", () => view.week === 0 ? bowlSections(d, games, open) : view.playoffs ? roundSections(d, view, open) : section(view.isNow ? "This week's games" : "Games", games.length ? [view.isNow && noGames(d, view.week), gamesTable(d, games, open)] : h("p", null, view.isNow ? "No more games are listed this season." : "No games are listed."))),
+    part("How the predictions did", () => weekSummary(d, view)), view.playoffs && part("The past playoffs", () => playoffRecord(d)),
     open && h("div", { id: "graphs" }, section("Point distributions",
       h("div.choices", null, select("Game", listed.indexOf(open), listed.map((g, i) => [i, `${fullName(d, g.away)} ${g.neutral ? "vs" : "at"} ${fullName(d, g.home)}`]), i => { picked[league] = listed[i].game_id; draw(); })),
-      detail(d, open))),
-    accuracySection(d), methodSection(d),
+      part("This game's graphs", () => detail(d, open)))),
+    part("The model's accuracy", () => accuracySection(d)), part("The method", () => methodSection(d)),
   ].flat().filter(Boolean);
 }
 
@@ -1079,12 +1110,17 @@ function scoresPage(d) {
 function report(d) {
   const name = `${league === "nfl" ? "NFL" : "SEC Football"} Survival Report for ${d.week_names[d.week]}, ${d.season}`;
   if (!d.record) return [title(name), modelLine(d)];
-  const choice = loadChoice(league), plan = choice.weeks.length ? makePlan(d, choice) : null, now = plan?.season?.weeks[0], week = w => d.week_names[w] || `Week ${w}`;
+  const choice = loadChoice(league);
+  let plan = null, problem = null;
+  try { plan = choice.weeks.length ? makePlan(d, choice) : null; } catch (error) { problem = error; }
+  const now = plan?.season?.weeks[0], week = w => d.week_names[w] || `Week ${w}`;
   return [
     title(name),
     now && h("div.abstract", null, h("b", null, "Abstract"), `For the pick'em, take ${listed(now.picks.map(p => fullName(d, p.team_id)))} in ${week(now.week)}: the best plan survives to ${week(choice.rules.last_week)} with probability ${percent(plan.season.survival, 1)}.`),
-    modelLine(d), planSection(d, choice, plan), picksSection(d, plan), planMethod(plan),
-  ].filter(Boolean);
+    part("The model's details", () => modelLine(d)),
+    problem ? [failed("The pick'em plan", problem), part("The pick'em settings", () => settings(d, choice))] : part("The pick'em plan", () => planSection(d, choice, plan)),
+    part("The picks in detail", () => picksSection(d, plan)), part("The method", () => planMethod(plan)),
+  ].flat().filter(Boolean);
 }
 
 // ---------------------------------------------------------------- team rankings
@@ -1179,7 +1215,7 @@ function settingsPage() {
         h("input", { type: "radio", name: "appearance", value, checked: value === chosen, onchange: () => phone?.setAppearance(value) }), name)))),
     Object.keys(LEAGUES).map(name => h("section.league", { id: "settings-" + name }, h("h2", null, `${LEAGUES[name]} model and training`),
       state[name].problem && h("p.note", null, state[name].problem),
-      reports[name] ? modelBox(name, reports[name]) : [state[name].loading && h("p", null, "Loading\u2026"), checkedLine(name)])),
+      reports[name] ? part(`${LEAGUES[name]}'s settings`, () => modelBox(name, reports[name])) : [state[name].loading && h("p", null, "Loading\u2026"), checkedLine(name)])),
     h("p.small", null, "Pick'em settings are in each league's survival report."),
   ].flat();
 }
@@ -1211,7 +1247,8 @@ function draw() {
       h("p.small", { id: "checked-" + league }, checkedText(league))];
   } catch (error) {
     console.error(error);
-    parts = [h("h1", null, LEAGUES[league]), h("p", null, "This page couldn't be drawn."), h("p.small", null, String(error.message || error))];
+    parts = [h("header", null, h("h1", null, inSettings ? "Settings" : LEAGUES[league]), !inSettings && pages()), inSettings
+      ? h("p.note", null, `This page couldn't be shown: ${error.message || error}`) : failed("This page", error)];
   }
   if (d && now.problem && !inSettings) parts.splice(1, 0, h("p.note", null, now.problem));
   paper.replaceChildren(...parts);

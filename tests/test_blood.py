@@ -169,6 +169,38 @@ class BloodPlannerTests(unittest.TestCase):
             ahead = sum(p for value, p in data["margin"]["chances"] if value > 0)
             self.assertAlmostEqual(ahead + 0.5 * tie, data["home"]["win_probability"], places=12)
 
+    def test_neutral_games_and_many_games_at_once(self):
+        """At a neutral site each pair of errors counts both ways round; a whole season is one call."""
+        rng = np.random.default_rng(11)
+        errors = np.round(rng.normal(0, 10, (9000, 2)) * 2) / 2
+        games = [(24.0, 17.5, 0, False), (24.0, 17.5, 0, True), (3.0, 41.25, 20, False), (20.0, 20.0, 777, True), (31.5, 30.5, 9000, True)]
+        residuals = {"paired": errors.tolist(), "all": []}
+        singles = [["stockpig_game", {"expected_home": home, "expected_away": away, "both_ways": both, "residuals": {"paired": errors[: past or None].tolist(), "all": []}}]
+                   for home, away, past, both in games]
+        *alone, together = ask([*singles, ["stockpig_outcomes", {"residuals": residuals, "games": games}]])
+        for (home, away, past, both), single, chances in zip(games, alone, together["reply"]["data"], strict=True):
+            used = errors[: past or None]
+            used = np.vstack([used, used[:, ::-1]]) if both else used
+            bundle = SimpleNamespace(paired_residuals=pd.DataFrame(used, columns=["home_residual", "away_residual"]), all_residuals=used.ravel())
+            outcomes = score_outcomes.game_outcomes(home, away, bundle)
+            home_win, away_win, tie = score_outcomes.game_probabilities(*outcomes)
+            np.testing.assert_allclose(chances, [home_win + 0.5 * tie, away_win + 0.5 * tie], atol=1e-14)
+            data = single["reply"]["data"]
+            self.assertEqual(chances, [data["home"]["win_probability"], data["away"]["win_probability"]])
+            self.assertEqual(data["home"]["p90"], score_outcomes.score_percentile(outcomes[0], 90))
+
+    def test_far_more_errors_than_any_setting_gives(self):
+        """Learning from 2018 gives about 900 errors a season: 100 seasons still work, and quickly."""
+        errors = np.random.default_rng(5).normal(0, 10, (90_000, 2)).round(2).tolist()
+        season = [[20 + n % 15, 22, 0, n % 9 == 0] for n in range(900)]
+        request = {**make_request(*made_up_season(np.random.default_rng(1))), "residuals": {"paired": errors, "all": []}}
+        answers = ask([["stockpig_outcomes", {"residuals": request["residuals"], "games": season}], ["stockpig_plan", request]])
+        for answer in answers:
+            self.assertTrue(answer["reply"]["ok"])
+            self.assertLess(answer["ms"], 5000)
+        broken = {"residuals": {"paired": errors[:50], "all": []}, "games": [[20, 21, 51, False]]}
+        self.assertFalse(ask([["stockpig_outcomes", broken]])[0]["reply"]["ok"])
+
     def test_hardest_rules_stay_quick(self):
         """Even chances everywhere: the most ties, and two-pick weeks that want both sides of a game."""
         rng = np.random.default_rng(8)

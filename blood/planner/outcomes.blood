@@ -29,6 +29,17 @@ pub fn Errors.new(paired_home: Vec<f64>, paired_away: Vec<f64>, all: Vec<f64>) -
     Errors { home: move home, away: move away }
 }
 
+/// For a game where neither side is at home: each pair also counts the other way round.
+pub fn Errors.both_ways(errors: Errors) -> Errors {
+    let home = errors.home.clone()
+    let away = errors.away.clone()
+    for i in 0..errors.home.len() {
+        home.push(errors.away[i])
+        away.push(errors.home[i])
+    }
+    Errors { home: move home, away: move away }
+}
+
 /// A final score: the expected points plus one error, rounded half to even, never below zero.
 pub fn final_score(expected: f64, error: f64) -> u64 {
     std.f64.max((expected + error).round_ties_even(), 0.0).to_u64()
@@ -53,9 +64,40 @@ pub fn win_chances(home: Vec<u64>, away: Vec<u64>) -> (f64, f64) {
             away_wins += 1
         }
     }
-    let n = home.len().to_f64()
-    let half_tie = 0.5 * ((home.len() - home_wins - away_wins).to_f64() / n)
+    shares(home_wins, away_wins, home.len())
+}
+
+priv fn shares(home_wins: u64, away_wins: u64, games: u64) -> (f64, f64) {
+    let n = games.to_f64()
+    let half_tie = 0.5 * ((games - home_wins - away_wins).to_f64() / n)
     (home_wins.to_f64() / n + half_tie, away_wins.to_f64() / n + half_tie)
+}
+
+/// Home and away wins over the first `past` errors.
+priv fn wins(expected_home: f64, expected_away: f64, home: Vec<f64>, away: Vec<f64>, past: u64) -> (u64, u64) {
+    let home_wins: u64 = 0
+    let away_wins: u64 = 0
+    for i in 0..past {
+        let ours = final_score(expected_home, home[i])
+        let theirs = final_score(expected_away, away[i])
+        if ours > theirs {
+            home_wins += 1
+        } else if theirs > ours {
+            away_wins += 1
+        }
+    }
+    (home_wins, away_wins)
+}
+
+/// win_chances() from the first `past` errors alone, without keeping the scores. `both` counts
+/// each pair the other way round too.
+pub fn quick_chances(expected_home: f64, expected_away: f64, errors: Errors, past: u64, both: bool) -> (f64, f64) {
+    let (home, away) = wins(expected_home, expected_away, errors.home, errors.away, past)
+    if !both {
+        return shares(home, away, past)
+    }
+    let (more_home, more_away) = wins(expected_home, expected_away, errors.away, errors.home, past)
+    shares(home + more_home, away + more_away, 2 * past)
 }
 
 /// The lowest score that at least `percent` % of outcomes don't exceed.
