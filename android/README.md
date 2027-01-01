@@ -6,7 +6,8 @@ distributions, the team rankings, and the survival report with the pick'em setti
 Settings: light or dark, and each league's training settings and Train button.
 
 After the regular season, college's Score Predictor lists the bowls and playoffs of every conference,
-whatever week the source puts them in. At a neutral site both teams count as playing away. A selector
+whatever week the source puts them in. The model learns from the games of every
+top-division team. At a neutral site both teams count as playing away. A selector
 under the abstract looks back at any tested week, with what the model predicted from earlier games only
 beside the actual scores.
 

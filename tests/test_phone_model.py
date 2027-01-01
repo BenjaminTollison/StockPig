@@ -136,9 +136,10 @@ class PhoneModelTests(unittest.TestCase):
                 self.close([found["accuracy"][0][name] for name in ("MAE", "RMSE", "R²")], [bundle.mae, bundle.rmse, bundle.r2])
                 shares = dict(zip(predictor.FEATURE_LABELS.values(), bundle.model.feature_importances_))
                 self.close([row["share"] for row in found["importance"]], [shares[row["input"]] for row in found["importance"]])
+                ratings = predictor.Ratings(data.schedule, season, week)
                 last = int(data.schedule.loc[data.schedule["season"] == season, "week"].max())
                 games = survival_plan.predict_remaining_games(
-                    data.context, data.schedule, bundle.model, season, week, last, settings.lookback_games
+                    data.context, ratings, data.schedule, bundle.model, season, week, last, settings.lookback_games
                 ).set_index("game_id")
                 self.assertEqual({int(game["game_id"]) for game in found["games"]}, set(games.index))
                 self.assertEqual({int(game["game_id"]) for game in found["games"] if game["neutral"]}, set(games.index[games["neutral"]]))
@@ -149,7 +150,7 @@ class PhoneModelTests(unittest.TestCase):
                     self.close(game["expected"], games.loc[int(game["game_id"]), ["expected_home", "expected_away"]])
                     self.assertEqual(game["week"], games.loc[int(game["game_id"]), "week"])
                 self.assertEqual(found["results"], college_report._results(data, rows))
-                ranked = survival_plan.sec_ranked(data.context, season, week, settings.lookback_games, bundle.model)
+                ranked = survival_plan.sec_ranked(data.context, ratings, season, week, settings.lookback_games, bundle.model)
                 self.same_ranking(found, ranked, rankings.SEC_OFFENCE, rankings.SEC_DEFENCE)
 
 

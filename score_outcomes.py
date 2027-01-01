@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import math
 
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 
@@ -35,6 +37,13 @@ def residual_pairs(bundle) -> tuple[np.ndarray, np.ndarray]:
     if errors.size == 0:
         raise ValueError("No validation residuals are available for score outcomes.")
     return np.repeat(errors, errors.size), np.tile(errors, errors.size)
+
+
+def both_ways(bundle) -> SimpleNamespace:
+    """The errors for a bowl at a neutral site: neither side is at home, so each pair counts both ways round."""
+    pairs = bundle.paired_residuals[["home_residual", "away_residual"]]
+    turned = pairs.set_axis(["away_residual", "home_residual"], axis=1)
+    return SimpleNamespace(paired_residuals=pd.concat([pairs, turned], ignore_index=True), all_residuals=bundle.all_residuals)
 
 
 def _scores(expected, errors: np.ndarray) -> np.ndarray:

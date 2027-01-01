@@ -296,6 +296,11 @@ def _weekly_ratings(order, home, team, opponent, points, teams: int, target: int
     return ratings, solution
 
 
+def weekly_ratings(*rows_and_rules):
+    """_weekly_ratings, in Blood where that is built."""
+    return (blood_stats.ratings if blood_stats.available() else _weekly_ratings)(*rows_and_rules)
+
+
 def scoring_ratings(rows: pd.DataFrame, target: int) -> tuple[np.ndarray, pd.DataFrame]:
     """Points each row's team would be expected to score, from results alone.
 
@@ -304,7 +309,7 @@ def scoring_ratings(rows: pd.DataFrame, target: int) -> tuple[np.ndarray, pd.Dat
     Also returns the attack and defence ratings entering the target week.
     """
     teams = np.unique(np.r_[rows["team"].to_numpy(str), rows["opponent"].to_numpy(str)])
-    ratings, solution = (blood_stats.ratings if blood_stats.available() else _weekly_ratings)(
+    ratings, solution = weekly_ratings(
         rows["order"].to_numpy(), rows["home"].to_numpy(float),
         np.searchsorted(teams, rows["team"].to_numpy(str)),
         np.searchsorted(teams, rows["opponent"].to_numpy(str)),

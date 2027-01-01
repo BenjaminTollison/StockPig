@@ -53,10 +53,10 @@ def sec_inputs(context, season: int, week: int, lookback_games: int) -> pd.DataF
             **predictor.get_team_defense(context, team_id, int(season), int(week), int(lookback_games)),
         }
         for team_id in SEC_TEAMS
-    }).T.reindex(columns=[name for name in predictor.FEATURE_COLUMNS if name != "is_home"], fill_value=0.0)
+    }).T.reindex(columns=[name for name in predictor.FEATURE_COLUMNS if name not in ("is_home", *predictor.RATING_COLUMNS)], fill_value=0.0)
 
 
-def sec_ranked(context, season: int, week: int, lookback_games: int, forest) -> rankings.Ranked:
+def sec_ranked(context, ratings, season: int, week: int, lookback_games: int, forest) -> rankings.Ranked:
     """The 16 teams in the order of the forest's predicted scores between them."""
     inputs = sec_inputs(context, season, week, lookback_games)
     offence = [name for name in inputs if name.startswith("off_")]
@@ -65,8 +65,9 @@ def sec_ranked(context, season: int, week: int, lookback_games: int, forest) -> 
     x = np.column_stack([
         [home for _, _, home in pairs], inputs.loc[[team for team, _, _ in pairs], offence],
         inputs.loc[[other for _, other, _ in pairs], defence],
+        [ratings.matchup(team, other) if home else ratings.matchup(other, team)[::-1] for team, other, home in pairs],
     ])
-    x = pd.DataFrame(x, columns=["is_home", *offence, *defence])[predictor.FEATURE_COLUMNS]
+    x = pd.DataFrame(x, columns=["is_home", *offence, *defence, *predictor.RATING_COLUMNS])[predictor.FEATURE_COLUMNS]
     found = pd.DataFrame(pairs, columns=["team", "opponent", "home"]).assign(points=np.maximum(forest.predict(x), 0))
     points = found.groupby(["team", "opponent"])["points"].mean().unstack().reindex(index=inputs.index, columns=inputs.index)
     return rankings.Ranked(
@@ -107,6 +108,7 @@ def _team_name(team_id: int, published_name) -> str:
 
 def predict_remaining_games(
     context,
+    ratings,
     schedule: pd.DataFrame,
     model,
     season: int,
@@ -127,9 +129,10 @@ def predict_remaining_games(
 
             # Future features intentionally use planning_start_week rather than
             # the future week so no information from future games can leak in.
-            for offense, defense, is_home in (
-                (home_id, away_id, not game.neutral_site),
-                (away_id, home_id, False),
+            expected = ratings.matchup(home_id, away_id, game.neutral_site, game.home_fbs, game.away_fbs)
+            for offense, defense, is_home, points in (
+                (home_id, away_id, not game.neutral_site, expected),
+                (away_id, home_id, False, expected[::-1]),
             ):
                 feature_rows.append(
                     predictor.build_feature_row(
@@ -140,6 +143,7 @@ def predict_remaining_games(
                         season=int(season),
                         week=int(planning_start_week),
                         lookback_games=int(lookback_games),
+                        expected=points,
                     )
                 )
 

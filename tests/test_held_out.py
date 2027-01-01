@@ -20,7 +20,7 @@ class CollegeTests(unittest.TestCase):
         for game in range(150):
             for is_home in (0.0, 1.0):
                 rows.append({
-                    **{name: rng.normal() for name in predictor.FEATURE_COLUMNS}, "is_home": is_home, "home_side": bool(is_home),
+                    **{name: rng.normal() for name in predictor.FEATURE_COLUMNS}, "is_home": is_home, "home_side": bool(is_home), "tested": True, "shown": True,
                     "game_id": game, "season": 2025 + game // 100, "week": 1 + game % 100 // 10,
                     "team_id": 1, "opponent_id": 2, "team_name": "A", "opponent_name": "B",
                     "actual_points": float(rng.integers(60)),

@@ -318,6 +318,11 @@ Object.assign(level.nfl.games[0], { neutral: true, regular: false, expected: [20
 const levelled = await open({ ...usual, report: league => level[league] }, now);
 results.even = levelled.look && /Wins .*?(\d+)% .*?(\d+)%/.exec(levelled.text()).slice(1, 3).map(value => value / 100);
 
+// A model from an earlier version of the app isn't described as if it were this version's.
+const aged = structuredClone(file);
+aged.nfl.old_method = true;
+results.aged = (await open({ ...usual, report: league => aged[league] }, now)).text();
+
 // Between two rounds of the playoffs, and after the last.
 results.between = [];
 for (const more of [{ waiting: "Wild Card", over: false }, { waiting: null, over: true }]) {
@@ -329,10 +334,10 @@ for (const more of [{ waiting: "Wild Card", over: false }, { waiting: null, over
 
 // What counts as a predicted game, and what the playoff rounds are called.
 const league_model = await import(new URL("college.js", model));
-const listed = (week, home, away, bowl, more) => ({ season: 2026, id: week * 1000 + home + away, week, home, away, home_team: "H" + home, away_team: "A" + away, sec: [home === 333, false], score: [null, null], start: week * 6048e5, neutral: true, bowl, fbs: true, ...more });
+const listed = (week, home, away, bowl, more) => ({ season: 2026, id: week * 1000 + home + away, week, home, away, home_team: "H" + home, away_team: "A" + away, sec: [home === 333, false], score: [null, null], start: week * 6048e5, neutral: true, bowl, fbs: [true, true], ...more });
 const cfp = "College Football Playoff ", season_games = [
   listed(15, 333, 900), listed(17, 901, 902, cfp + "First Round Game", { score: [7, 3], completed: true }), listed(18, 901, 903, cfp + "Quarterfinal at the Rose Bowl Presented by X"),
-  listed(18, 904, 905, "Lower-division bowl", { fbs: false }), listed(19, 333, 906, "Citrus Bowl"), listed(20, -1, -2, cfp + "Semifinal at the Fiesta Bowl", { home_team: "TBD" }),
+  listed(18, 904, 905, "Lower-division bowl", { fbs: [true, false] }), listed(19, 333, 906, "Citrus Bowl"), listed(20, -1, -2, cfp + "Semifinal at the Fiesta Bowl", { home_team: "TBD" }),
 ];
 results.looked_back = league_model.pastGames({ season: 2026, week: 18, games: season_games }, { [season_games[1].id]: [20, 10, 30], [season_games[0].id]: [20, 10, 5] });
 const older = [[2026, 700, "New name"], [2025, 700, "Old name"], [2025, 2628, "TCU"]].map(([season, id, name]) => ({ ...listed(19, id, 901, "Alamo Bowl", { home_team: name, away_team: "Other" }), season }));

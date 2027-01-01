@@ -85,6 +85,14 @@ Schedules, results, betting lines and plays come from
 [nflverse](https://github.com/nflverse/nflverse-data) and are kept in `data/nflverse/`.
 `nfl_model.py` has the calculations and `nfl_data.py` the downloads.
 
+### College Scores
+
+The college model learns from the games of every top-division team, including those against
+lower divisions, and predicts SEC games and every bowl. Beside each team's recent play it reads
+how many points each side would be expected to score, from past scores adjusted for the
+opponents. On the SEC games of 2026, which played no part in choosing it, it was off by 9.0
+points a team, against 10.4 for the earlier model that had learned from SEC games only.
+
 ### Pick'em Planners and Settings
 
 The NFL and College menus each have their own pick'em planner, and each planner page has a

@@ -154,9 +154,12 @@ def score_page() -> None:
     if predictions.empty:
         st.warning(f"No SEC-related games were found for {season} Week {week}.")
         st.stop()
-    home_win, away_win, _ = score_outcomes.game_probabilities_batch(*score_outcomes.games_outcomes(
-        predictions["expected_home_score"], predictions["expected_away_score"], bundle
-    ))
+    home_win, away_win = np.array([
+        score_outcomes.game_probabilities(*score_outcomes.game_outcomes(
+            game.expected_home_score, game.expected_away_score, _errors_for(game, bundle)
+        ))[:2]
+        for game in predictions.itertuples(index=False)
+    ]).T
     chances = np.maximum(home_win, away_win)
     surest = int(np.argmax(chances))
     first = predictions.iloc[surest]
@@ -165,7 +168,7 @@ def score_page() -> None:
         else (first["away_team"], first["home_team"])
     )
     head.write(title, (
-        f"We predict {len(predictions)} games with SEC teams using a random forest trained on {made.record.rows:,} team "
+        f"We predict {len(predictions)} games using a random forest trained on {made.record.rows:,} team "
         f"scores, all from before Week {week}. The surest winner is {winner} over {loser} "
         f"({paper.percent(chances.max())}). {accuracy_line(bundle)}"
     ))
@@ -199,9 +202,9 @@ def score_page() -> None:
     paper.table(
         pd.DataFrame([{
             "MAE": bundle.mae, "RMSE": bundle.rmse, "R²": bundle.r2,
-            "Tested scores": len(bundle.validation_results), "Trained on": made.record.rows,
+            "Tested scores": int(bundle.validation_results["shown"].sum()), "Trained on": made.record.rows,
         }]),
-        "Errors in points on past games. The forest was grown again before every week, so it had never seen the scores it "
+        "Errors in points on past SEC games and bowls. The forest was grown again before every week, so it had never seen the scores it "
         "was tested on. This week's predictions come from one forest that learned from every row.",
         **{"MAE": ".2f", "RMSE": ".2f", "R²": ".3f", "Trained on": ","},
     )
@@ -217,9 +220,13 @@ def score_page() -> None:
     )
 
 
+def _errors_for(game, bundle):
+    return score_outcomes.both_ways(bundle) if game.bowl and game.neutral_site else bundle
+
+
 def _matchup(game: pd.Series, bundle) -> None:
     home_scores, away_scores = score_outcomes.game_outcomes(
-        float(game["expected_home_score"]), float(game["expected_away_score"]), bundle
+        float(game["expected_home_score"]), float(game["expected_away_score"]), _errors_for(game, bundle)
     )
     home_win, away_win, tie = score_outcomes.game_probabilities(home_scores, away_scores)
     sides = (
@@ -367,7 +374,7 @@ a week with worse alternatives. If the chosen win chances are $p_1, p_2, \ldots,
 
 def accuracy_line(bundle) -> str:
     return (
-        f"In {len(bundle.validation_results):,} held-out team scores, the prediction was off by {bundle.mae:.2f} points on "
+        f"In {bundle.validation_results['shown'].sum():,} held-out team scores of SEC games and bowls, the prediction was off by {bundle.mae:.2f} points on "
         f"average (RMSE {bundle.rmse:.2f})."
     )
 

@@ -22,6 +22,10 @@ def bundle(pairs, singles=0, seed=3):
 
 
 class OutcomeTests(unittest.TestCase):
+    def test_neither_side_of_a_neutral_bowl_has_an_edge(self):
+        home, away, _ = so.game_probabilities(*so.game_outcomes(24.0, 24.0, so.both_ways(bundle(71))))
+        self.assertAlmostEqual(home, away)
+
     def test_each_held_out_game_is_one_outcome(self):
         b = bundle(71)
         home, away = so.game_outcomes(20.4, 3.0, b)

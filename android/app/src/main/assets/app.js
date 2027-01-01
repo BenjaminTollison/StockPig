@@ -481,7 +481,7 @@ function modelLine(d) {
   const r = d.record, run = state[league].run, link = text => h("button.link", { onclick: () => openSettings(league) }, text);
   if (run) return h("p.note", null, `${r ? "A new model" : "The first model"} is being trained. `, link("See how far it is"));
   if (!r) return h("p.note", null, `There is no model for ${d.postseason ? "the bowls and playoffs" : d.week_names[d.week]} yet, so there are no predictions. `, link("Train it in Settings"));
-  if (d.old_method && !d.changes?.length) return h("p.note", null, "The way neutral sites are counted has changed since the model was trained. ", link("Train it in Settings"));
+  if (d.old_method) return h("p.note", null, "The model now learns from every team's games. ", link("Train it in Settings"));
   if (!d.changes?.length) return h("p.small", null, `Uses the model trained ${day(r.trained_at, { dateStyle: "medium", timeStyle: "short" })}, on games through ${r.through}.`);
   const settings = Object.keys(d.used).some(key => d.used[key] !== d.settings[key]), results = d.changes.length > settings;
   return h("p.note", null, `${settings && results ? "Results and training settings have" : settings ? "The training settings have" : "Results have"} changed since the model was trained. `, link("Train it in Settings"));
@@ -502,8 +502,8 @@ function modelBox(name, d) {
     r ? h("p", null, h("b", null, "Model. "), `Trained ${day(r.trained_at, { dateStyle: "medium", timeStyle: "short" })} on ${r.line}.`,
       d.stats_through !== r.through && ` Team stats run through ${d.stats_through}.`)
       : h("p", null, h("b", null, "No model yet. "), `Press Train to get predictions for ${d.week_names[d.week]}.`),
-    d.changes?.length > 0 && h("p.note", null, d.changes.join(" "), " Press Train to update the predictions."),
-    d.old_method && h("p.note", null, "Both teams now count as playing away at a neutral site. Press Train to let the model learn that too."),
+    !d.old_method && d.changes?.length > 0 && h("p.note", null, d.changes.join(" "), " Press Train to update the predictions."),
+    d.old_method && h("p.note", null, "The model now learns from every top-division team's games, not only the SEC's. Press Train to use that; until then the old model predicts."),
     d.settings_lost && h("p.note", null, "The phone couldn't read your saved training settings just now, so the defaults are shown below. Saving would replace yours."),
     now.said && h("p.note", { role: "status" }, now.said),
     busy || offer || h("button.button.train", { disabled: !!other, onclick: () => train(name) }, "Train"),
@@ -782,6 +782,8 @@ function accuracySection(d) {
 }
 
 function methodSection(d) {
+  // The method below is this version's, not that of a model trained before it.
+  if (d.old_method) return section("Method", prose("p", "The model in use was trained by an earlier version of the app. Its method is described here once you train again."));
   const m = d.model, sum = "\\sum_{i=1}^{n}";
   const nfl = [
     prose("p", `Each team's score is predicted by a random forest: the average of $B = ${m.trees}$ decision trees, each grown on a random sample of past scores, with $k = ${d.importance.length}$ inputs $x$. Every split looks at ${m.looksAt} random inputs and every leaf keeps at least ${m.minLeaf} scores:`),
@@ -790,9 +792,11 @@ function methodSection(d) {
     math(`w_g = 2^{-g/${m.half_life_games}}`, true),
   ];
   const college = [
-    prose("p", `Each team's score is predicted by a random forest: the average of $B = ${m.trees}$ decision trees, each grown on a random sample of past games, with $k = ${d.importance.length}$ inputs $x$ from both teams' last ${m.lookback_games} games:`),
+    prose("p", `Each team's score is predicted by a random forest: the average of $B = ${m.trees}$ decision trees, each grown on a random sample of past games, with $k = ${d.importance.length}$ inputs $x$. Most describe both teams' last ${m.lookback_games} games. Every split looks at ${m.looksAt} random inputs and every leaf keeps at least ${m.minLeaf} scores:`),
     math("\\hat{s} = \\frac{1}{B} \\sum_{b=1}^{B} T_b(x)", true),
-    prose("p", "At a neutral site both teams count as playing away. The forest learns from games with an SEC team."),
+    prose("p", "It learns from the games of every top-division team. Two inputs are the points each team would be expected to score, from past scores alone, after allowing for the opponents. For team $i$ against $j$, with home advantage $h$, they are fitted before every week as"),
+    math("r_{ij} = \\mu + h + a_i + d_j", true),
+    prose("p", "where $a_i$ is the attack of one team and $d_j$ the defence of the other. A score counts half as much as one 10 weeks later. At a neutral site both teams count as playing away. The errors behind the win chances come from all tested games; the accuracy above is for SEC games and bowls."),
   ];
   return section("Method", league === "nfl" ? nfl : college,
     prose("p", `It learned from ${plural(m.scores, "team score")}, ${m.from} to ${m.to}. The win chance replays every past error pair $(e^h_i, e^a_i)$ on this game, sharing equal scores:`),
@@ -851,7 +855,6 @@ function scoresPage(d) {
     view.tested && h("p.small", null, `Each past week was predicted by a forest that had seen only earlier games, with the settings the model was trained with: ${d.used_text}.`,
       Object.keys(d.used).some(key => d.used[key] !== d.settings[key]) && " The settings saved since then aren't in use until you train."),
     missing && h("p.small", null, can.length ? "A dash means there is no stored prediction for the game." : "The app has no stored predictions for this week. Training works out the past weeks it can: each needs enough games before it."),
-    view.bowls && league === "college" && h("p.small", null, "The model has learned only from games with an SEC team so far. It predicts the others in the same way."),
     view.week === 0 ? bowlSections(d, games, open) : section(view.isNow ? "This week's games" : "Games", games.length ? [view.isNow && noGames(d, view.week), gamesTable(d, games, open)] : h("p", null, view.isNow ? "No more games are listed this season." : "No games are listed.")),
     weekSummary(d, view),
     open && h("div", { id: "graphs" }, section("Point distributions",

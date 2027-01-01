@@ -248,7 +248,7 @@ async function report(league) {
   };
   // [season, week, name] of every week that can be looked back on.
   out.past_weeks = [...new Map(out.past.map(game => [game.season + "|" + game.week, [game.season, game.week, model.weekName(game.season, game.week)]])).values()];
-  const names = Object.keys(model.LABELS).filter(name => !["home", "is_home", "rating"].includes(name));
+  const names = Object.keys(model.LABELS).filter(name => !["home", "is_home", "rating", "opponent_rating"].includes(name));
   out.input_names = names.map(name => model.LABELS[name]);
   const ahead = weeks.filter(w => w >= week).map(w => [w, weekGames(league, { ...now, week: w })]);
   [out.schedule_week, out.schedule] = ahead.find(([, games]) => games.length) || [week, []];

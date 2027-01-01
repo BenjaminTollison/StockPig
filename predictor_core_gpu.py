@@ -20,6 +20,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 from cfb_data import load_pbp, load_schedule
 import held_out
+import nfl_model
 from team_stats import FeatureContext, get_team_defense, get_team_offense, join_contexts, make_feature_context
 import stat_processing
 
@@ -38,7 +39,10 @@ def season_of(day: datetime) -> int:
 DEFAULT_SEASON = season_of(datetime.now(timezone.utc))
 TRAIN_START_SEASON = 2024
 LOOKBACK_GAMES = 8
-TREES, MIN_LEAF, MAX_FEATURES, RANDOM_SEED = 700, 4, 0.80, 42
+# Chosen on the weeks of 2024 and 2025. More trees gave the same accuracy.
+TREES, MIN_LEAF, MAX_FEATURES, RANDOM_SEED = 300, 40, 0.80, 42
+RATING_PENALTY, RATING_HALF_LIFE_WEEKS = 1.0, 10.0
+WEEKS = 22                   # in a season, bowls and playoffs included
 # A past week is only tested when the forest has this many earlier games to learn from.
 EARLIER_GAMES = 40
 THREADS = min(4, os.cpu_count() or 1)
@@ -65,7 +69,8 @@ SEC_TEAM_IDS = {
     238,   # Vanderbilt
 }
 
-FEATURE_COLUMNS = list(stat_processing.MATCHUP_FEATURES)
+RATING_COLUMNS = ["rating", "opponent_rating"]
+FEATURE_COLUMNS = [*stat_processing.MATCHUP_FEATURES, *RATING_COLUMNS]
 
 # What each input is, in words. The defence is the opponent's.
 FEATURE_LABELS = {
@@ -85,6 +90,8 @@ FEATURE_LABELS = {
     "def_sack_rate": "Defence: sacks per pass play",
     "def_turnover_forced_rate": "Defence: turnovers won per play",
     "def_points_allowed_per_game": "Defence: points allowed per game",
+    "rating": "Opponent-adjusted scoring rating (points)",
+    "opponent_rating": "The opponent's scoring rating (points)",
 }
 
 
@@ -266,8 +273,9 @@ def normalize_schedule(raw_schedule) -> pd.DataFrame:
 
     kind = _series_or_default(raw, ["season_type"], default="").astype(str).str.lower()
     divisions = [_series_or_default(raw, [side + "_division"], default="") for side in ("home", "away")]
+    out["home_fbs"], out["away_fbs"] = (division.eq("fbs") for division in divisions)
     # Top-division bowls and playoff games.
-    out["bowl"] = kind.eq("postseason") & divisions[0].eq("fbs") & divisions[1].eq("fbs")
+    out["bowl"] = kind.eq("postseason") & out["home_fbs"] & out["away_fbs"]
 
     out = out.dropna(subset=["game_id", "season", "week", "home_id", "away_id"])
     out[["game_id", "season", "week", "home_id", "away_id"]] = out[
@@ -595,6 +603,58 @@ def load_college_data(first_training_season: int, target_season: int, check: boo
     return CollegeData(join_contexts(contexts), schedule, frozenset(games))
 
 
+class Ratings:
+    """Points every team would be expected to score, from the scores before each week alone.
+
+    As nfl_model.scoring_ratings does for the NFL, over every game with a top-division team.
+    Teams of the lower divisions, which play few of these games, are rated as one team, by the
+    division they were in at the time: nothing here may depend on later weeks.
+    """
+
+    def __init__(self, schedule: pd.DataFrame, season: int, week: int):
+        games = games_before_target(schedule, season, week)
+        games = games[(games["home_fbs"] | games["away_fbs"]) & games["home_score"].notna() & games["away_score"].notna()]
+        games = games.assign(order=games["season"] * WEEKS + games["week"]).sort_values(["order", "game_id"])
+        # Two rows per game, home then away.
+        home, away = (
+            [self._name(team, top) for team, top in zip(games[side + "_id"], games[side + "_fbs"])] for side in ("home", "away")
+        )
+        teams = np.unique(np.array([*home, *away], dtype=str))
+        self.place = {team: i for i, team in enumerate(teams)}
+        ours = np.array([[self.place[h], self.place[a]] for h, a in zip(home, away)], int).reshape(-1, 2)
+        at_home = np.column_stack([~games["neutral_site"].to_numpy(bool), np.zeros(len(games), bool)])
+        target = int(season) * WEEKS + int(week)
+        # The last row has no score: it takes the fit on to the target week, past the newest results.
+        found, self.solution = nfl_model.weekly_ratings(
+            np.r_[np.repeat(games["order"].to_numpy(int), 2), target], np.r_[at_home.ravel().astype(float), 0.0],
+            np.r_[ours.ravel(), 0], np.r_[ours[:, ::-1].ravel(), 0],
+            np.r_[games[["home_score", "away_score"]].to_numpy(float).ravel(), np.nan], max(len(teams), 1), target,
+            RATING_PENALTY, RATING_HALF_LIFE_WEEKS,
+        )
+        # Before each past game: the home and the away team's expected points. Not in the first season,
+        # when the week the ratings begin depends on how many teams turn up later.
+        first = games["season"].min()
+        self.before = {
+            int(game): (float(h), float(a))
+            for game, year, (h, a) in zip(games["game_id"], games["season"], found[:-1].reshape(-1, 2)) if year > first
+        }
+
+    @staticmethod
+    def _name(team, top) -> str:
+        return str(int(team)) if top else "other"
+
+    def _points(self, team: str, opponent: str, home: bool) -> float:
+        teams, us, them = len(self.place), self.place.get(team), self.place.get(opponent)
+        attack = 0.0 if us is None else self.solution[2 + us]
+        defence = 0.0 if them is None else self.solution[2 + teams + them]
+        return float(self.solution[0] + (self.solution[1] if home else 0.0) + attack + defence)
+
+    def matchup(self, home_team, away_team, neutral=False, home_top=True, away_top=True) -> tuple[float, float]:
+        """Expected points entering the target week. ``top``: whether each team is in the top division."""
+        home, away = self._name(home_team, home_top), self._name(away_team, away_top)
+        return self._points(home, away, not neutral), self._points(away, home, False)
+
+
 def build_feature_row(
     context: FeatureContext,
     offense_team: int,
@@ -603,8 +663,9 @@ def build_feature_row(
     season: int,
     week: int,
     lookback_games: int,
+    expected: tuple[float, float],
 ) -> dict[str, float]:
-    """Build exactly the X row requested by the model."""
+    """Build exactly the X row requested by the model. ``expected``: the ratings' points for and against."""
 
     offense = get_team_offense(
         context,
@@ -625,6 +686,7 @@ def build_feature_row(
         "is_home": float(bool(is_home)),
         **offense,
         **defense,
+        **dict(zip(RATING_COLUMNS, expected)),
     }
 
     return {column: float(row[column]) for column in FEATURE_COLUMNS}
@@ -641,7 +703,7 @@ def is_sec_game(row: pd.Series) -> bool:
 
 
 def is_predicted_game(row: pd.Series) -> bool:
-    """Every SEC game, and every top-division bowl and playoff game whose teams are known. The model learns from SEC games only."""
+    """Every SEC game, and every top-division bowl and playoff game whose teams are known. The model learns from everyone's games."""
     names = {str(row["home_team"]).upper(), str(row["away_team"]).upper()}
     if min(row["home_id"], row["away_id"]) <= 0 or names & {"TBD", "TBA"}:
         return False
@@ -666,9 +728,14 @@ def build_historical_training_rows(
     target_week: int,
     lookback_games: int,
 ) -> pd.DataFrame:
-    """Create two leakage-safe score rows per historical SEC-related game."""
+    """Create two leakage-safe score rows per past game with a top-division team.
+
+    ``tested`` marks the games whose errors count: between two top-division teams, or with an SEC team.
+    ``shown`` marks those the app predicts, on which its accuracy is reported.
+    """
 
     context = data.context
+    ratings = Ratings(data.schedule, target_season, target_week)
     eligible = games_before_target(data.schedule, target_season, target_week)
 
     diagnostic_counts = {
@@ -688,11 +755,11 @@ def build_historical_training_rows(
     ].copy()
     diagnostic_counts["completed_scored_rows"] = int(len(eligible))
 
-    # Train in the same domain that the dashboard predicts: games involving a
-    # current SEC program. Both teams receive a row, so non-SEC opponents are
-    # represented in X/y as well.
-    eligible = eligible[eligible.apply(is_sec_game, axis=1)]
-    diagnostic_counts["sec_related_rows"] = int(len(eligible))
+    # Games against lower-division teams stay in: without them, SEC games were predicted worse.
+    eligible = eligible[eligible["home_fbs"] | eligible["away_fbs"]]
+    diagnostic_counts["top_division_rows"] = int(len(eligible))
+    eligible["shown"] = [is_predicted_game(row) for _, row in eligible.iterrows()]
+    eligible["tested"] = eligible["shown"] | (eligible["home_fbs"] & eligible["away_fbs"])
 
     eligible = eligible[eligible["game_id"].isin(data.pbp_game_ids)]
     diagnostic_counts["schedule_pbp_matched_rows"] = int(len(eligible))
@@ -706,6 +773,7 @@ def build_historical_training_rows(
         away_id = int(game.away_id)
         season = int(game.season)
         week = int(game.week)
+        expected = ratings.before.get(int(game.game_id), (np.nan, np.nan))
 
         home_features = build_feature_row(
             context,
@@ -715,6 +783,7 @@ def build_historical_training_rows(
             season=season,
             week=week,
             lookback_games=lookback_games,
+            expected=expected,
         )
         away_features = build_feature_row(
             context,
@@ -724,12 +793,16 @@ def build_historical_training_rows(
             season=season,
             week=week,
             lookback_games=lookback_games,
+            expected=expected[::-1],
         )
 
         # Rows with absolutely no historical signal usually mean the team has
-        # no prior-season/current-season PBP in the loaded window.
-        home_signal = sum(abs(home_features[c]) for c in FEATURE_COLUMNS if c != "is_home")
-        away_signal = sum(abs(away_features[c]) for c in FEATURE_COLUMNS if c != "is_home")
+        # no prior-season/current-season PBP in the loaded window. The first weeks
+        # of all have no ratings either.
+        plays = [c for c in FEATURE_COLUMNS if c not in ("is_home", *RATING_COLUMNS)]
+        rated = not np.isnan(expected).any()
+        home_signal = rated and sum(abs(home_features[c]) for c in plays)
+        away_signal = rated and sum(abs(away_features[c]) for c in plays)
 
         if home_signal > 0:
             rows.append(
@@ -745,6 +818,8 @@ def build_historical_training_rows(
                     "team_name": game.home_team,
                     "opponent_name": game.away_team,
                     "actual_points": float(game.home_score),
+                    "tested": game.tested,
+                    "shown": game.shown,
                     **home_features,
                 }
             )
@@ -762,6 +837,8 @@ def build_historical_training_rows(
                     "team_name": game.away_team,
                     "opponent_name": game.home_team,
                     "actual_points": float(game.away_score),
+                    "tested": game.tested,
+                    "shown": game.shown,
                     **away_features,
                 }
             )
@@ -772,51 +849,10 @@ def build_historical_training_rows(
         diagnostic_counts["pbp_unique_games"] = len(data.pbp_game_ids)
         diagnostic_counts["eligible_games_entering_feature_loop"] = int(len(eligible))
 
-        sample_feature_diagnostics = []
-        for game in eligible.head(3).itertuples(index=False):
-            home_features = build_feature_row(
-                context,
-                offense_team=int(game.home_id),
-                defense_team=int(game.away_id),
-                is_home=not game.neutral_site,
-                season=int(game.season),
-                week=int(game.week),
-                lookback_games=lookback_games,
-            )
-            away_features = build_feature_row(
-                context,
-                offense_team=int(game.away_id),
-                defense_team=int(game.home_id),
-                is_home=False,
-                season=int(game.season),
-                week=int(game.week),
-                lookback_games=lookback_games,
-            )
-            home_signal = sum(
-                abs(home_features[c]) for c in FEATURE_COLUMNS if c != "is_home"
-            )
-            away_signal = sum(
-                abs(away_features[c]) for c in FEATURE_COLUMNS if c != "is_home"
-            )
-
-            sample_feature_diagnostics.append(
-                f"game={int(game.game_id)} "
-                f"{game.away_team}@{game.home_team}: "
-                f"away_signal={away_signal:.4f}, home_signal={home_signal:.4f}"
-            )
-
-        details = ", ".join(
-            f"{key}={value}" for key, value in diagnostic_counts.items()
-        )
-        samples = (
-            " | samples: " + "; ".join(sample_feature_diagnostics)
-            if sample_feature_diagnostics
-            else ""
-        )
+        details = ", ".join(f"{key}={value}" for key, value in diagnostic_counts.items())
         raise ValueError(
             "No historical training rows could be created. "
             + details
-            + samples
         )
 
     return pd.DataFrame(rows).sort_values(
@@ -853,7 +889,8 @@ def grow_forest(x, y) -> RandomForestRegressor:
 def train_and_validate_model(training_rows: pd.DataFrame, known: dict | None = None, progress=None) -> ModelBundle:
     """Fit on all history, and again before every past week to see how far off it would have been.
 
-    ``training_rows`` are in date order. held_out.predict() explains ``known`` and ``progress``.
+    ``training_rows`` are in date order. Accuracy is over the games the app predicts, errors over all
+    tested ones. held_out.predict() explains ``known`` and ``progress``.
     """
     games = training_rows["game_id"].nunique()
     if games < EARLIER_GAMES + 20:
@@ -865,10 +902,11 @@ def train_and_validate_model(training_rows: pd.DataFrame, known: dict | None = N
     model = grow_forest(x, y)
 
     order = (training_rows["season"] * 100 + training_rows["week"]).to_numpy()
+    test = training_rows["tested"].to_numpy(bool)
     picked, weeks, average = [], [], []
     for week in np.unique(order):
-        past, now = order < week, np.flatnonzero(order == week)
-        if training_rows.loc[past, "game_id"].nunique() >= EARLIER_GAMES:
+        past, now = order < week, np.flatnonzero((order == week) & test)
+        if len(now) and training_rows.loc[past, "game_id"].nunique() >= EARLIER_GAMES:
             picked.append(now)
             average.append(np.full(len(now), y[past].mean()))
             weeks.append((x.to_numpy()[past], y[past], x.to_numpy()[now]))
@@ -877,7 +915,7 @@ def train_and_validate_model(training_rows: pd.DataFrame, known: dict | None = N
     ))
 
     tested = training_rows.iloc[np.concatenate(picked)][[
-        "game_id", "season", "week", "team_id", "opponent_id", "team_name", "opponent_name", "home_side", "actual_points",
+        "game_id", "season", "week", "team_id", "opponent_id", "team_name", "opponent_name", "home_side", "shown", "actual_points",
     ]].reset_index(drop=True)
     tested["predicted_points"] = predicted
     tested["average_points"] = np.concatenate(average)
@@ -887,7 +925,8 @@ def train_and_validate_model(training_rows: pd.DataFrame, known: dict | None = N
     paired = tested.pivot(index="game_id", columns="home_side", values="residual").rename(
         columns={False: "away_residual", True: "home_residual"}
     )[["home_residual", "away_residual"]].dropna().reset_index()
-    actual = tested["actual_points"]
+    shown = tested[tested["shown"]]
+    actual, predicted = shown["actual_points"], shown["predicted_points"]
     return ModelBundle(
         model=model, validation_results=tested, paired_residuals=paired,
         all_residuals=tested["residual"].to_numpy(dtype=float),
@@ -934,6 +973,7 @@ def get_sec_week_games(schedule: pd.DataFrame, season: int, week: int) -> pd.Dat
 def add_current_predictions(
     games: pd.DataFrame,
     context: FeatureContext,
+    ratings: Ratings,
     model: RandomForestRegressor,
     season: int,
     week: int,
@@ -944,6 +984,7 @@ def add_current_predictions(
     feature_rows = []
 
     for game in games.itertuples(index=False):
+        expected = ratings.matchup(game.home_id, game.away_id, game.neutral_site, game.home_fbs, game.away_fbs)
         home_features = build_feature_row(
             context,
             offense_team=int(game.home_id),
@@ -952,6 +993,7 @@ def add_current_predictions(
             season=season,
             week=week,
             lookback_games=lookback_games,
+            expected=expected,
         )
         away_features = build_feature_row(
             context,
@@ -961,6 +1003,7 @@ def add_current_predictions(
             season=season,
             week=week,
             lookback_games=lookback_games,
+            expected=expected[::-1],
         )
 
         pending.append((game._asdict(), home_features, away_features))

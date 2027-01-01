@@ -79,7 +79,7 @@ def train(
         previous=previous, seconds=time.perf_counter() - start, rows=len(rows), through=_week_of(rows.iloc[-1]),
         accuracy={
             "MAE": bundle.mae, "RMSE": bundle.rmse, "R²": bundle.r2,
-            "Games": int(bundle.validation_results["game_id"].nunique()),
+            "Games": int(bundle.validation_results.query("shown")["game_id"].nunique()),
         },
         results=_results(data, rows),
     )
@@ -96,12 +96,13 @@ def make(
     saved = training.load_model(LEAGUE, record)
     bundle, lookback = saved["bundle"], record.settings_of(LEAGUE).lookback_games
     loaded = time.perf_counter()
+    ratings = predictor.Ratings(data.schedule, season, week)
     last_week = int(data.schedule.loc[data.schedule["season"] == season, "week"].max())
     games = survival_plan.predict_remaining_games(
-        data.context, data.schedule, bundle.model, season, week, last_week, lookback
+        data.context, ratings, data.schedule, bundle.model, season, week, last_week, lookback
     )
     matchups = predictor.add_current_predictions(
-        predictor.get_sec_week_games(data.schedule, season, week), data.context, bundle.model,
+        predictor.get_sec_week_games(data.schedule, season, week), data.context, ratings, bundle.model,
         season=season, week=week, lookback_games=lookback,
     )
     done = time.perf_counter()
@@ -122,7 +123,7 @@ def make(
             "Load the saved model": loaded - clock,
             "Predict the remaining games": done - loaded,
         },
-        ranked=survival_plan.sec_ranked(data.context, season, week, lookback, bundle.model),
+        ranked=survival_plan.sec_ranked(data.context, ratings, season, week, lookback, bundle.model),
     )
 
 
@@ -131,4 +132,5 @@ def rank(data: predictor.CollegeData, season: int, week: int, record: training.R
     if not training.may_predict(record, season, week, training.games_from(data.schedule, season, week)):
         raise ValueError("This model has already seen results from this week.")
     forest = training.load_model(LEAGUE, record)["bundle"].model
-    return survival_plan.sec_ranked(data.context, season, week, record.settings_of(LEAGUE).lookback_games, forest)
+    ratings = predictor.Ratings(data.schedule, season, week)
+    return survival_plan.sec_ranked(data.context, ratings, season, week, record.settings_of(LEAGUE).lookback_games, forest)

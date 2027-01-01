@@ -175,6 +175,11 @@ class PhonePageTests(unittest.TestCase):
         self.assertAlmostEqual(home, 0.5)
         self.assertAlmostEqual(away, 0.5)
 
+    def test_an_earlier_versions_model_is_not_described_as_this_ones(self):
+        self.assertIn("trained by an earlier version of the app", self.results["aged"])
+        self.assertNotIn("decision trees", self.results["aged"])
+        self.assertIn("decision trees", self.results["weeks"][0])
+
     def test_between_two_playoff_rounds(self):
         self.assertIn("Week 17 is over, and the Wild Card matchups aren't out yet.", self.results["between"][0])
         self.assertIn("The season is over.", self.results["between"][1])

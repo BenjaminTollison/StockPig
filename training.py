@@ -24,7 +24,7 @@ DATA = Path(__file__).resolve().parent / "data"
 SETTINGS_DIR = DATA / "settings"
 MODELS_DIR = DATA / "models"
 # Raise a league's number when the same games and settings would now train a different model.
-MODEL_VERSION = {"college": 2, "nfl": 2}
+MODEL_VERSION = {"college": 3, "nfl": 2}
 # Saved models per league; the oldest go first.
 KEEP = 12
 

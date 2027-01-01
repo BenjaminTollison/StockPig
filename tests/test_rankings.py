@@ -110,7 +110,7 @@ class OrderTests(unittest.TestCase):
     def test_every_model_input_counts_or_is_named_as_left_out(self):
         nfl = set(nfl_model.FEATURES) - {"home", "rating", "off_pass_rate", "off_plays"}
         self.assertEqual(set(rankings.NFL_OFFENCE) | set(rankings.NFL_DEFENCE), nfl | {"attack", "defence"})
-        college = set(predictor_core_gpu.FEATURE_COLUMNS) - {"is_home", "off_pass_rate", "off_plays_per_game"}
+        college = set(predictor_core_gpu.FEATURE_COLUMNS) - {"is_home", *predictor_core_gpu.RATING_COLUMNS, "off_pass_rate", "off_plays_per_game"}
         self.assertEqual(set(rankings.SEC_OFFENCE) | set(rankings.SEC_DEFENCE), college)
 
     def test_standings_count_a_tie_as_half_a_win_and_share_places(self):
