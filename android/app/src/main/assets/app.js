@@ -675,7 +675,7 @@ function searchResult(name, found) {
       winnersTable(result, { isBest, plain, current: `Current${plain ? ", the defaults" : ""}`, standard: "Default" }),
       h("p.small", null, `The error in the time frame flatters the best settings, because they were picked for being lowest there. ${result.rest ? "The other weeks weren't used to pick them, so they are a fairer check, though not a separate one: earlier games also train later predictions. " : ""}The \u00b1 is a 95% margin${isBest ? "" : `, widened in the time frame for the ${plural(found.tried, "other setting")} tried so far`}.`),
     ] : h("p.small", null, `${fixed(found.top, 2)} points off in the quick test. It hasn't been compared in full yet: press Optimize again to finish.`),
-    found.corrected && h("p.small", null, "A past result was corrected since this search. Run it again for up-to-date figures."),
+    found.corrected && h("p.small", null, "A past result or the model has changed since this search. Run it again for up-to-date figures."),
     found.changed && h("p.small", null, "The saved settings changed since this search: \u201ccurrent\u201d means the ones from then."),
     figure,
     !isBest && h("div.row", null, useThese(name, found.chosen)));
@@ -762,7 +762,7 @@ function backtestBox(name, d) {
       h("div.row", null, h("button.button", { disabled: busy, onclick: () => begin(name, "backtest", { ...(now.trial || d.settings) }) }, "Run backtest"))),
     found?.trials.length ? trialResults(name, d, found, forget)
       : found?.kept > found?.old && h("p.small", null, "The saved settings changed since these trials, or they share no games. Run a backtest to compare them with the current ones."),
-    found?.old > 0 && h("p.small", null, `${plural(found.old, "kept trial")} came before a past result was corrected, so ${found.old === 1 ? "it isn't" : "they aren't"} compared. Run ${found.old === 1 ? "it" : "them"} again to include ${found.old === 1 ? "it" : "them"}.`),
+    found?.old > 0 && h("p.small", null, `${plural(found.old, "kept trial")} came before a past result or the model changed, so ${found.old === 1 ? "it isn't" : "they aren't"} compared. Run ${found.old === 1 ? "it" : "them"} again to include ${found.old === 1 ? "it" : "them"}.`),
     found?.unreadable && h("p.small", null, "The phone couldn't read the earlier trials just now."),
     (found?.kept > 0 || found?.unreadable) && h("button.link", { onclick: () => forget(null) }, "Clear all trials"));
 }

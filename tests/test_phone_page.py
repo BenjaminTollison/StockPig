@@ -389,7 +389,7 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("Better in the earlier seasons, but not in 2026", found)
         self.assertIn("No clear difference: chance alone can explain it, so there is no reason to change your settings.", found)
         self.assertIn("widened for the 7 other settings tried", found)
-        self.assertIn("1 kept trial came before a past result was corrected, so it isn't compared.", found)
+        self.assertIn("1 kept trial came before a past result or the model changed, so it isn't compared.", found)
         self.assertIn("\u22120.20 \u00b1 0.10", found)
         self.assertIn("Save them, then press Train", filled)
         self.assertNotIn("20 games back", cleared)
