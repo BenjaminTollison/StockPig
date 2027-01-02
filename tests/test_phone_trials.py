@@ -67,6 +67,12 @@ class PhoneTrialTests(unittest.TestCase):
         self.assertTrue(self.results["old_season"])
         self.assertEqual(self.results["past"], [0, 2, 2, True])
 
+    def test_quarterbacks_count_where_they_moved_a_tested_game(self):
+        self.assertEqual(self.results["passers"], [False, True, True, True])
+
+    def test_college_trials_from_before_still_count(self):
+        self.assertEqual(self.results["college"], [0, 1])
+
 
 if __name__ == "__main__":
     unittest.main()

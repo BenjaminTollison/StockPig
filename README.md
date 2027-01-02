@@ -78,10 +78,16 @@ way before the teams are known, all rounds together or one by one.
 
 Each past week is predicted from only the weeks before it, and those errors are the source
 of the win chances. The page shows them beside the betting line and the league average. In the
-2024 to 2026 seasons up to Week 16 (810 games) it was off by 7.5 points a team, against 7.9
-for the league average and 7.2 for the betting line.
+2024 to 2026 seasons up to Week 16 (810 games) it was off by 7.4 points a team, against 7.9
+for the league average and 7.2 for the betting line. That may flatter it a little: the way
+quarterbacks count was picked after an earlier design had failed on those same seasons.
 
-Schedules, results, betting lines and plays come from
+The page also assumes who starts at quarterback: the first healthy passer on the depth chart. When he
+isn't the one behind the team's recent games, the difference between their ratings is added to the
+prediction. Pick another quarterback in an opened game and the prediction changes at once.
+`quarterbacks.py` has the rules.
+
+Schedules, results, betting lines, plays, depth charts and injury reports come from
 [nflverse](https://github.com/nflverse/nflverse-data) and are kept in `data/nflverse/`.
 `nfl_model.py` has the calculations and `nfl_data.py` the downloads.
 

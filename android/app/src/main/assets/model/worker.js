@@ -4,6 +4,7 @@ import * as engine from "./engine.js";
 import { readColumns } from "./files.js";
 import * as nfl from "./nfl.js";
 import * as college from "./college.js";
+import { readQuarterbacks } from "./quarterbacks.js";
 
 const ready = fetch("../stockpig.wasm").then(answer => answer.arrayBuffer()).then(engine.start);
 const LEAGUES = { nfl, college };
@@ -23,6 +24,8 @@ const remote = (key, etag, size) => ({
 const WORK = {
   grow: job => engine.grow(job),
   async read({ league, plays, key, etag, size }) {
+    const passers = await readQuarterbacks(key, (...names) => readColumns(remote(key, etag, size), ...names));
+    if (passers) return passers;
     const model = LEAGUES[league], columns = await readColumns(remote(key, etag, size), ...(plays ? [model.PLAY_COLUMNS] : [model.GAME_COLUMNS, model.GAME_EXTRAS]));
     return plays ? model.addUp(columns) : model.readGames(columns);
   },

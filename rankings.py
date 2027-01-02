@@ -74,20 +74,25 @@ def describe(values: pd.DataFrame, offence: dict[str, str], defence: dict[str, s
     return out
 
 
-def nfl_ranked(games: pd.DataFrame, plays, season: int, week: int, settings: NflTraining, forest) -> Ranked:
-    """Every pairing at both homes, added to the week as unplayed games so the model's own code reads them."""
+def nfl_ranked(games: pd.DataFrame, plays, season: int, week: int, settings: NflTraining, forest, known=None) -> Ranked:
+    """Every pairing at both homes, added to the week as unplayed games so the model's own code reads them.
+
+    With ``known`` (quarterbacks.Known), each team plays with its usual starter.
+    """
     this = games[games["season"] == int(season)]
     teams = sorted({nfl_model.MOVED.get(team, team) for team in set(this["home_team"]) | set(this["away_team"])})
     pairs = pd.DataFrame([
         {"game_id": f"pair_{home}_{away}", "season": int(season), "week": int(week), "home_team": home, "away_team": away, "location": "Home"}
         for home in teams for away in teams if home != away
     ])
-    prepared = nfl_model.prepare(pd.concat([games, pairs], ignore_index=True), plays, season, week, settings)
+    prepared = nfl_model.prepare(
+        pd.concat([games, pairs], ignore_index=True), plays, season, week, settings, known, usual=frozenset(pairs["game_id"])
+    )
     asked = prepared.rows["game_id"].isin(set(pairs["game_id"])).to_numpy()
     x = prepared.x[asked]
     if np.isnan(x).any():
         raise ValueError("Some teams have too few earlier games to be ranked.")
-    found = prepared.rows.loc[asked, ["team", "opponent"]].assign(points=np.maximum(forest.predict(x), 0))
+    found = prepared.rows.loc[asked, ["team", "opponent"]].assign(points=np.maximum(forest.predict(x) + prepared.more.loc[asked, "points"].to_numpy(), 0))
     points = found.groupby(["team", "opponent"])["points"].mean().unstack()
     return Ranked(order_teams(points), points, describe(prepared.team_stats.loc[points.index], NFL_OFFENCE, NFL_DEFENCE))
 

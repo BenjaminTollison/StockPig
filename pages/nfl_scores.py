@@ -8,8 +8,10 @@ import blood_stats
 import charts
 import nfl_model
 import paper
+import quarterbacks
 import score_outcomes
-from nfl_page import load_games, nfl_week
+from nfl_page import load_games, load_quarterbacks, nfl_week
+from data_watch import data_version
 from training_box import training_box
 
 st.set_page_config(layout="wide")
@@ -135,6 +137,35 @@ for column, abbreviation, points, chance, low, high in (
 ):
     column.metric(nfl_model.TEAMS[abbreviation], f"{points:.1f} points")
     column.markdown(f"Wins **{paper.percent(chance)}** of the time. Scores {low:.0f} to {high:.0f} in 80% of outcomes.")
+if result.adjusted:
+    passer_names = load_quarterbacks(season, data_version("nfl", tuple(nfl_model.seasons_needed(season, settings)))).names
+    called = lambda passer: passer_names.get(passer, "the last starter") if passer else "Another backup"
+
+    def choose(key: str, game_id: str, side: int, assumed: str) -> None:
+        kept = st.session_state.setdefault("starters", {})
+        pair = list(kept.pop(game_id, (None, None)))
+        pair[side] = None if st.session_state[key] == assumed else st.session_state[key]
+        if pair != [None, None]:
+            kept[game_id] = tuple(pair)
+
+    for column, side, team in ((away_column, "away", game.away), (home_column, "home", game.home)):
+        passer, assumed, points = (getattr(game, f"passer{part}_{side}") for part in ("", "_assumed", "_points"))
+        said = "no points" if abs(points) < 0.05 else f"{points:+.1f} points"
+        if pd.isna(game.home_score):
+            options = [*getattr(game, f"passer_others_{side}"), ""]
+            key = f"starter_{game.game_id}_{side}"
+            column.selectbox(
+                "Quarterback", options, index=options.index(passer or ""), key=key, on_change=choose,
+                args=(key, game.game_id, 0 if side == "home" else 1, assumed or ""),
+                format_func=lambda who, usual=assumed or "": called(who) + (" (assumed)" if who == usual else ""),
+            )
+            column.caption(said + ("" if passer == assumed else ", your choice"))
+        else:
+            column.caption(f"Assumed quarterback: {called(passer)}, {said}")
+    st.caption(
+        "The points say how this quarterback compares with those behind the team's recent games. The first healthy one on the "
+        "depth chart is assumed. Another choice changes the predictions at once, until the game is over or this page is closed."
+    )
 home_scores, away_scores = score_outcomes.game_outcomes(game.expected_home, game.expected_away, result.errors)
 paper.figure(charts.team_scores([
     (nfl_model.TEAMS[game.away], away_scores), (nfl_model.TEAMS[game.home], home_scores),
@@ -175,6 +206,21 @@ st.latex(r"P(\text{home}) = \frac{1}{n}\sum_{i=1}^{n}\Big(\mathbf{1}[H_i > A_i] 
 st.latex(r"H_i = \max\big(0, \mathrm{round}(\hat{y}^h + e^h_i)\big),\;"
          r"A_i = \max\big(0, \mathrm{round}(\hat{y}^a + e^a_i)\big)")
 
+if result.adjusted:
+    st.markdown(
+        "The forest doesn't know when another quarterback starts, so that is added afterwards. Each passer's rating $r$ is the "
+        "expected points his pass plays added, per play, in his own games before this one. A game counts half as much as one "
+        f"{quarterbacks.HALF_LIFE:g} games later, and {quarterbacks.PULL:g} plays at a replacement's level are mixed in, so that a few "
+        "good games don't count for much. With $q$ the assumed starter and $\\bar{r}$ the ratings behind the team's recent form, "
+        "weighted the same way, the team gets"
+    )
+    st.latex(r"%g \cdot %g \cdot (r_q - \bar{r})" % (quarterbacks.SHARE, quarterbacks.PLAYS))
+    st.markdown(
+        f"more points: {quarterbacks.PLAYS:g} pass plays a game, of which scores have followed about half. Starters come from nflverse's "
+        "depth charts, as they stood three hours before kickoff since 2025 and by week before that, and from each week's final "
+        "injury report, whose time isn't on file. Rankings use each team's usual starter."
+    )
+
 paper.section("Accuracy")
 st.markdown(
     "Every past week was predicted by a forest of the same size, grown using only the weeks before it. "
@@ -199,6 +245,8 @@ st.caption(
     "2017 to 2023. An earlier rough check of three forests had used some games from 2024 to 2026, the settings for team form "
     "and ratings were chosen on 2023 to 2025, and the number of trees was raised after seeing how much chance moved the "
     "2026 Week 17 predictions."
+    + (" The points for a quarterback were fitted on 2016 to 2023. But rating him was picked after an earlier design, which only "
+       "marked backups, had failed on 2024 to 2026, so these errors may flatter the model a little." if result.adjusted else "")
 )
 paper.figure(charts.errors(result.errors.all_residuals), "Held-out errors, in three-point bands.")
 

@@ -104,6 +104,28 @@ out.check_week = await correct(rows => { rows.find(game => game.season === 2026 
 // A season that only some of the trials learned from.
 out.old_season = (await correct(rows => { rows.find(game => game.season === 2018 && game.week === 13).home_score += 30; }))[3];
 out.past = await correct(rows => { rows.find(game => game.season === 2025 && game.week === 5).home_score += 7; });
+// Quarterbacks count where they moved a tested game: a later game's passing doesn't, an earlier one's does, and so does a file that is missing.
+const passers = async (key, change) => {
+  const shipped = JSON.parse(fs.readFileSync(new URL(key + ".json", pack)));
+  change(shipped.rows);
+  kept.files[key] = { ...shipped, etag: "x" };
+  const found = (await correct(() => {}))[3];
+  delete kept.files[key];
+  return found;
+};
+out.passers = [
+  await passers("nfl-passing-2026", rows => { rows.push([rows[0][0], rows[0][1], 2026 * 22 + 18, 40, 9]); }), await passers("nfl-passing-2026", rows => { rows.find(row => row[2] === 2026 * 22 + 3)[4] += 9; }),
+  (await correct(rows => { rows.find(game => game.season === 2026 && game.week === 3).home_qb_id = "nobody"; }))[3], await passers("nfl-charts-2025", rows => { rows.length = 0; }),
+];
+// College trials kept by 1.0.0 still count after an update: their name is made as it was.
+const named = value => crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))).then(hash => Array.from(new Uint8Array(hash).subarray(0, 16), byte => byte.toString(16).padStart(2, "0")).join(""));
+const college = await import(new URL("model/college.js", assets)), shippedRows = name => JSON.parse(fs.readFileSync(new URL(name + ".json", pack))).rows, span = college.seasonsNeeded(2026, college.DEFAULTS);
+const played = span.flatMap(year => shippedRows(`college-games-${year}`)).filter(game => 100 * game.season + game.week <= 202612), ids = new Set(played.map(game => game.id));
+const fromBefore = { ...kept.settings["trials-nfl"][0], settings: college.DEFAULTS, season: 2026, through: 202612, stamp: await named([played.map(({ espn, conf, ...game }) => game), span.flatMap(year => shippedRows(`college-plays-${year}`)).filter(row => ids.has(row[0]))]) };
+kept.settings["trials-college"] = [fromBefore];
+ask = await open();
+out.college = await ask("trials", "college").then(found => [found.old, found.kept]);
+delete kept.settings["trials-college"];
 out.cleared = await ask("forgetTrials", "nfl", null).then(() => ask("trials", "nfl")).then(found => found.kept);
 out.untouched = [JSON.stringify(kept.settings.nfl) === JSON.stringify(before), Object.keys(kept.models).length];
 process.stdout.write(JSON.stringify(out));

@@ -62,6 +62,10 @@ tr.done td { color: var(--soft); }
 .choices label.choice input { flex: none; }
 .row { display: flex; gap: .8rem; }
 .row > * { flex: 1; min-width: 0; }
+.starters { margin: .6rem 0; }
+.starters label { display: block; font-size: .95rem; }
+.starters select { margin-top: .2rem; }
+.starters p { margin: .25rem 0; }
 select, .button, input[type=number], input[type=search] {
   font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--soft); border-radius: 0;
   min-height: 2.75rem; padding: .3rem .6rem; width: 100%;

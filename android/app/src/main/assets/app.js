@@ -675,7 +675,7 @@ function searchResult(name, found) {
       winnersTable(result, { isBest, plain, current: `Current${plain ? ", the defaults" : ""}`, standard: "Default" }),
       h("p.small", null, `The error in the time frame flatters the best settings, because they were picked for being lowest there. ${result.rest ? "The other weeks weren't used to pick them, so they are a fairer check, though not a separate one: earlier games also train later predictions. " : ""}The \u00b1 is a 95% margin${isBest ? "" : `, widened in the time frame for the ${plural(found.tried, "other setting")} tried so far`}.`),
     ] : h("p.small", null, `${fixed(found.top, 2)} points off in the quick test. It hasn't been compared in full yet: press Optimize again to finish.`),
-    found.corrected && h("p.small", null, "A past result was corrected since this search. Run it again for up-to-date figures."),
+    found.corrected && h("p.small", null, "A past result or the model has changed since this search. Run it again for up-to-date figures."),
     found.changed && h("p.small", null, "The saved settings changed since this search: \u201ccurrent\u201d means the ones from then."),
     figure,
     !isBest && h("div.row", null, useThese(name, found.chosen)));
@@ -762,7 +762,7 @@ function backtestBox(name, d) {
       h("div.row", null, h("button.button", { disabled: busy, onclick: () => begin(name, "backtest", { ...(now.trial || d.settings) }) }, "Run backtest"))),
     found?.trials.length ? trialResults(name, d, found, forget)
       : found?.kept > found?.old && h("p.small", null, "The saved settings changed since these trials, or they share no games. Run a backtest to compare them with the current ones."),
-    found?.old > 0 && h("p.small", null, `${plural(found.old, "kept trial")} came before a past result was corrected, so ${found.old === 1 ? "it isn't" : "they aren't"} compared. Run ${found.old === 1 ? "it" : "them"} again to include ${found.old === 1 ? "it" : "them"}.`),
+    found?.old > 0 && h("p.small", null, `${plural(found.old, "kept trial")} came before a past result or the model changed, so ${found.old === 1 ? "it isn't" : "they aren't"} compared. Run ${found.old === 1 ? "it" : "them"} again to include ${found.old === 1 ? "it" : "them"}.`),
     found?.unreadable && h("p.small", null, "The phone couldn't read the earlier trials just now."),
     (found?.kept > 0 || found?.unreadable) && h("button.link", { onclick: () => forget(null) }, "Clear all trials"));
 }
@@ -797,12 +797,17 @@ function trialResults(name, d, found, forget) {
         h("button.button", { onclick: () => forget(trial.id) }, "Remove")))));
 }
 
+/** What a model trained by an earlier version of the app lacks: in short, and in Settings. */
+const NEWER = {
+  nfl: ["Predictions can now count who starts at quarterback.", "The model now counts who starts at quarterback. Press Train to use that; until then it predicts as before."],
+  college: ["The model now learns from every team's games.", "The model now learns from every top-division team's games, not only the SEC's. Press Train to use that; until then the old model predicts."],
+};
 function modelLine(d) {
   const r = d.record, run = state[league].run, link = text => h("button.link", { onclick: () => openSettings(league) }, text);
   // Trying out settings changes nothing here.
   if (run?.kind === "train") return h("p.note", null, `${r ? "A new model" : "The first model"} is being trained. `, link("See how far it is"));
   if (!r) return h("p.note", null, `There is no model for ${d.postseason ? "the bowls and playoffs" : d.week_names[d.week]} yet, so there are no predictions. `, link("Train it in Settings"));
-  if (d.old_method) return h("p.note", null, "The model now learns from every team's games. ", link("Train it in Settings"));
+  if (d.old_method) return h("p.note", null, NEWER[league][0], " ", link("Train it in Settings"));
   if (!d.changes?.length) return h("p.small", null, `Uses the model trained ${day(r.trained_at, { dateStyle: "medium", timeStyle: "short" })}, on games through ${r.through}.`);
   const settings = Object.keys(d.used).some(key => d.used[key] !== d.settings[key]), results = d.changes.length > settings;
   return h("p.note", null, `${settings && results ? "Results and training settings have" : settings ? "The training settings have" : "Results have"} changed since the model was trained. `, link("Train it in Settings"));
@@ -824,7 +829,7 @@ function modelBox(name, d) {
       d.stats_through !== r.through && ` Team stats run through ${d.stats_through}.`)
       : h("p", null, h("b", null, "No model yet. "), `Press Train to get predictions for ${d.week_names[d.week]}.`),
     !d.old_method && d.changes?.length > 0 && h("p.note", null, d.changes.join(" "), " Press Train to update the predictions."),
-    d.old_method && h("p.note", null, "The model now learns from every top-division team's games, not only the SEC's. Press Train to use that; until then the old model predicts."),
+    d.old_method && h("p.note", null, NEWER[name][1]),
     d.settings_lost && h("p.note", null, "The phone couldn't read your saved training settings just now, so the defaults are shown below. Saving would replace yours."),
     now.said && h("p.note", { role: "status" }, now.said),
     busy || offer || h("button.button.train", { disabled: !!other, onclick: () => train(name) }, "Train"),
@@ -864,6 +869,7 @@ function detail(d, game) {
     h("div.scroll", null, h("table", null,
       h("thead", null, h("tr", null, ["", "Predicted", "Middle 80%", "Wins"].map((x, i) => h(i ? "th.num" : "th", null, x)))),
       h("tbody", null, rows.map(row => h("tr", null, row.map((x, i) => h(i === 0 ? "td" : i === 2 ? "td.right" : "td.num", null, x))))))),
+    starters(d, game),
     graphs(d, game),
     h("p.small", null, game.seen ? `These chances rest on the ${plural(game.seen, "game")} tested before this one: each game's prediction errors are added to this prediction, giving one possible final score.`
       : d.errors.length >= 20 ? `These chances rest on ${plural(d.errors.length, "past game")}: each game's prediction errors are added to this prediction, giving one possible final score.`
@@ -873,6 +879,29 @@ function detail(d, game) {
         h("thead", null, h("tr", null, h("th", null, "Before this week"), h("th.num", null, nameOf(d, game.away)), h("th.num", null, nameOf(d, game.home)))),
         h("tbody", null, d.input_names.map((name, i) => h("tr", null, h("td", null, name),
           h("td.num", null, fixed(d.inputs[game.away][i], digits(i))), h("td.num", null, fixed(d.inputs[game.home][i], digits(i))))))))));
+}
+
+const pointsText = points => (Math.abs(points) < .05 ? "no points" : `${signed(points)} ${Math.abs(points).toFixed(1) === "1.0" ? "point" : "points"}`);
+/** Who is assumed to start at quarterback, what that adds, and a switch to somebody else. */
+function starters(d, game) {
+  if (!game.passers) return null;
+  // Once it has kicked off there is nothing left to choose.
+  const open = !game.final && !started(game), mine = game.passers.some(side => side.assumed !== undefined);
+  const choose = async (side, passer) => {
+    try { await ask("chooseStarter", [game.game_id, side, passer]); await load("nfl"); } catch (error) { state.nfl.problem = error.message; draw(); }
+  };
+  const one = side => {
+    const { passer, name, points, others, assumed } = game.passers[side], usual = assumed === undefined ? passer : assumed, team = nameOf(d, side ? game.away : game.home);
+    const options = [...others, ["", "Another backup"]];
+    return h("div.starter", null,
+      open ? h("label", null, `${team} quarterback`, h("select", { onchange: e => choose(side, e.target.value === (usual || "") ? null : e.target.value) },
+        options.map(([id, who]) => h("option", { value: id, selected: id === (passer || "") }, who + (assumed !== undefined && id === (usual || "") ? " (assumed)" : "")))))
+        : h("p", null, h("b", null, `${team} quarterback: `), name || "a backup"),
+      h("p.small", null, `${assumed !== undefined ? "Your choice" : "Assumed"}: ${pointsText(points)}`));
+  };
+  return h("div.starters", null, h("div.row", null, one(1), one(0)),
+    h("p.small", null, "The points say how this quarterback compares with those behind the team's recent games. ",
+      mine ? "The prediction above uses your choice until the game is over." : open && "The app assumes the first healthy one on the depth chart. Pick another if you know better."));
 }
 
 /** A game under way, or over before our own source has its result. */
@@ -1156,11 +1185,12 @@ function accuracySection(d) {
       + (d.range_held ? `The 80% ranges held the real score ${percent(d.range_held)} of the time.` : "")),
     table("Error on past games, in points per team. Lower is better, except for R\u00b2.", ["Prediction", "MAE", "RMSE", "R\u00b2"],
       d.accuracy.map(a => [a.Prediction, fixed(a.MAE, 2), fixed(a.RMSE, 2), fixed(a["R\u00b2"], 3)])),
-    d.by_season && table("Average error (MAE) season by season." + (JSON.stringify(d.used) === JSON.stringify(d.defaults) ? " The default settings were chosen on 2023 to 2025, so 2026 is the fairest test." : ""),
+    d.by_season && table("Average error (MAE) season by season." + (JSON.stringify(d.used) === JSON.stringify(d.defaults) ? " The default settings were chosen on 2023 to 2025." : ""),
       ["Season", "Model", "Line", "Average", "Games"],
       d.by_season.map(s => [s.Season, fixed(s["This model"], 2), fixed(s["Betting line"], 2), fixed(s["League average"], 2), String(s.Games)])),
     d.calibration && reliabilityFigure(d.calibration),
     prose("p", "Every past week was predicted by a forest grown only from the games before it, so none of these games was known in advance."),
+    league === "nfl" && !d.old_method && prose("p", "These errors may still flatter the model a little. The way quarterbacks count was picked after an earlier design had failed on the 2024 to 2026 seasons, so it wasn't tested on games nobody had looked at."),
     prose("p", `With $n = ${d.errors.length}$ past games, a chance near 50% could be off by about ${Math.round(100 / Math.sqrt(d.errors.length) * 1.96 / 2)} points either way from the sample size alone.`));
 }
 
@@ -1173,6 +1203,9 @@ function methodSection(d) {
     math("\\hat{s} = \\frac{1}{B} \\sum_{b=1}^{B} T_b(x)", true),
     prose("p", `The average score learned from was ${m.average_points.toFixed(1)}. Form is each team's last ${m.history_games} games, where a game counts half as much as one ${m.half_life_games} games later:`),
     math(`w_g = 2^{-g/${m.half_life_games}}`, true),
+    prose("p", "The forest doesn't know when another quarterback starts, so that is added afterwards. Each passer's rating $r$ is the points his pass plays added to the expected score, per play, in his own games before this one. A game counts half as much as one 16 games later, and 150 average backup plays are mixed in, so that a few good games don't count for much. With $q$ the assumed starter and $\\bar{r}$ the ratings behind the team's recent form, weighted the same way, the team gets"),
+    math("0.52 \\cdot 35 \\cdot (r_q - \\bar{r})", true),
+    prose("p", "more points: 35 pass plays a game, of which scores have followed about half. Starters come from nflverse's depth charts, as they stood three hours before kickoff since 2025 and by week before that, and from each week's final injury report, whose time isn't on file. Rankings use each team's usual starter."),
   ];
   const college = [
     prose("p", `Each team's score is predicted by a random forest: the average of $B = ${m.trees}$ decision trees, each grown on a random sample of past games, with $k = ${d.importance.length}$ inputs $x$. Most describe both teams' last ${m.lookback_games} games. Every split looks at ${m.looksAt} random inputs and every leaf keeps at least ${m.minLeaf} scores:`),

@@ -3,6 +3,7 @@
 
 import * as engine from "./engine.js";
 import * as nfl from "./nfl.js";
+import * as quarterbacks from "./quarterbacks.js";
 import { extrasOf, layoutOf } from "./files.js";
 import * as college from "./college.js";
 import * as learn from "./learn.js";
@@ -96,13 +97,13 @@ function pinned() {
     return kept.get(key);
   } };
 }
-/** Games' ESPN numbers and conferences, where a copy has none. Nothing else is taken over. */
+/** Games' ESPN numbers, conferences and quarterbacks, where a copy has none. Nothing else is taken over. */
 function fillIn(rows, shipped) {
   const idOf = game => game.game_id ?? game.id, sides = game => [game.home ?? "", game.away ?? "", game.home_team, game.away_team].join(), known = new Map(shipped.map(game => [idOf(game), game]));
   return rows.map(game => {
     const same = known.get(idOf(game)), added = {};
     // Only for the same teams on the same sides, by number and name.
-    if (same && sides(same) === sides(game)) for (const name of ["espn", "conf"]) if (!(name in game) && same[name]) added[name] = same[name];
+    if (same && sides(same) === sides(game)) for (const name of ["espn", "conf", "home_qb_id", "away_qb_id"]) if (!(name in game) && same[name]) added[name] = same[name];
     return { ...game, ...added };
   });
 }
@@ -144,7 +145,12 @@ async function load(league, season, settings, rowsOf = newestRows) {
     if (!await rowsOf(key) && !key.endsWith(`plays-${season}`)) missing.push(key);
   }
   if (missing.length) throw new Error("Some earlier seasons for these settings haven't been downloaded yet. They load by themselves when the phone is online.");
-  return { games: await gather(gameKeys(league, season, settings)), sums: await gather(keys) };
+  return { games: await gather(gameKeys(league, season, settings)), sums: await gather(keys), ...(league === "nfl" ? { about: await aboutGames(season, rowsOf) } : {}) };
+}
+/** What the forest can't know from recent form. Files that aren't there are left out: the predictions work without them. */
+async function aboutGames(season, rowsOf = newestRows) {
+  const gather = async kind => (await Promise.all(quarterbacks.filesNeeded(season).filter(key => key.startsWith("nfl-" + kind)).map(rowsOf))).flatMap(file => file?.rows || []);
+  return { known: quarterbacks.known(await gather("passing"), await gather("charts"), await gather("injuries")) };
 }
 
 /** The saved training settings. When they can't be read, the defaults stand in and `lost` says so. */
@@ -173,6 +179,8 @@ async function refreshNow(league, pressed) {
   for (const used of [settings, record?.settings]) {
     if (used) [...gameKeys(league, season, used), ...playKeys(league, season, used)].forEach(key => wanted.add(key));
   }
+  // Passing from before last season is settled, so its copy stays.
+  if (league === "nfl") for (const key of quarterbacks.filesNeeded(season)) if (!key.startsWith("nfl-passing") || +key.slice(-4) >= season - 1 || !await rowsOf(key)) wanted.add(key);
   for (const key of wanted) if (key !== first) await update(league, key, !key.endsWith(String(season)), said);
   if (league === "college") await updatePolls(season, (await currentWeek(league)).week, said);
   said.results = Math.max(0, await finalsOf(league) - finals);
@@ -233,7 +241,8 @@ async function update(league, key, old, said) {
     }
     if (!reader || reader.stopped) reader = new Crew(1);
     const rows = await reader.run("read", { league, plays: key.includes("-plays-"), key, etag: found.etag, size: found.size });
-    if (!rows.length) throw new Error("The published file is empty.");
+    // Before a season's first report, nobody is ruled out.
+    if (!rows.length && !key.startsWith("nfl-injuries")) throw new Error("The published file is empty.");
     const file = { version: layoutOf(key), extras: extrasOf(key), etag: found.etag, rows };
     await store.put("files", key, file);
     renew(key, file);
@@ -296,7 +305,7 @@ async function modelFor(league, { season, week, ahead }) {
 async function report(league) {
   const model = LEAGUES[league], now = await currentWeek(league), { season, week } = now;
   const { settings, lost } = await settingsOf(league), saved = await modelFor(league, now), used = saved?.record.settings || settings;
-  const { games, sums } = await load(league, season, used), p = model.prepare(games, sums, season, week, used);
+  const { games, sums, about } = await load(league, season, used), p = model.prepare(games, sums, season, week, used, { ...about, chosen: await chosenStarters(now) });
   const weeks = [...new Set(now.games.map(game => game.week))].sort((a, b) => a - b);
   const out = {
     league, season, week, settings, settings_lost: lost, used, defaults: model.DEFAULTS, week_names: Object.fromEntries(weeks.map(w => [w, model.weekName(season, w)])),
@@ -317,14 +326,27 @@ async function report(league) {
   [out.schedule_week, out.schedule] = ahead.find(([, games]) => games.length) || [week, []];
   if (out.postseason) out.schedule = ahead.flatMap(([, games]) => games).filter(game => !game.final).sort((a, b) => ((a.kickoff || "~") < (b.kickoff || "~") ? -1 : 1));
   if (saved) {
-    const { trees, tested, ...made } = saved.made, { results, ...record } = saved.record;
+    const { trees, tested, ...made } = saved.made, { results, ...record } = saved.record, adjusted = league === "nfl" && !out.old_method;
     Object.assign(out, made, {
       model: { ...made.facts, ...model.RULES, ...used }, record: { ...record, line: `${record.rows.toLocaleString("en-US")} rows, ${learn.describe[league](used)}, through ${record.through}` },
-      rankings: await ranked(league, p, games, sums, trees), games: model.comingGames(p, trees), changes: learn.outOfDate(league, saved.record, lost ? used : settings, model.results(p)),
+      rankings: await ranked(league, p, games, sums, trees, { about: adjusted ? about : {} }), games: model.comingGames(p, trees, adjusted), changes: learn.outOfDate(league, saved.record, lost ? used : settings, model.results(p)),
     });
     out.inputs = Object.fromEntries(Object.entries(out.rankings.stats).map(([team, row]) => [team, names.map(name => row[name])]));
   }
   return out;
+}
+
+/** Starters the person chose for games still to be played: {game: [home, away]}, as quarterbacks.js reads them. */
+async function chosenStarters({ games, week }) {
+  const open = new Set(games.filter(game => game.week >= week && (game.home_score ?? null) === null).map(game => String(game.game_id ?? game.id)));
+  return Object.fromEntries(Object.entries(await store.getOr("settings", "starters") || {}).filter(([id]) => open.has(id)));
+}
+/** Another quarterback for one side of a game, "" for an unnamed backup, or null for the one assumed. No training. */
+async function chooseStarter(id, side, passer) {
+  const chosen = await chosenStarters(await currentWeek("nfl")), pair = [...(chosen[id] || [null, null])];
+  pair[side] = passer;
+  if (pair.some(each => each !== null)) chosen[id] = pair; else delete chosen[id];
+  await store.put("settings", "starters", chosen);
 }
 
 /** This week's games, for the page before there is a model. */
@@ -356,13 +378,13 @@ async function groupRanking(league, group) {
 }
 
 /** The model's order of the teams beside the actual ones, all entering the same week. */
-async function ranked(league, p, games, sums, trees, group = { name: "SEC", members: Object.keys(LEAGUES[league].TEAMS) }) {
-  const model = LEAGUES[league], { season, week } = p, teams = group.members, all = group.name === college.ALL;
-  const pairs = league === "nfl" ? nfl.pairings(games, sums, season, week, p.settings) : college.pairings(p, teams);
+async function ranked(league, p, games, sums, trees, { name = "SEC", members = Object.keys(LEAGUES[league].TEAMS), about } = {}) {
+  const model = LEAGUES[league], { season, week } = p, teams = members, all = name === college.ALL;
+  const pairs = league === "nfl" ? nfl.pairings(games, sums, season, week, p.settings, about) : college.pairings(p, teams);
   const described = ranking.describe(pairs.stats, model.COUNTS), yardsticks = [], columns = {}, notes = [];
-  const rows = ranking.orderTeams(pairs, engine.predict(trees, pairs.x, pairs.width)).map(row => ({ ...row, inputs: described[row.team] }));
-  const add = (name, where, actual, note, shown) => yardsticks.push({
-    name, where, note, places: Object.fromEntries(teams.map((team, i) => [team, actual[i]])),
+  const rows = ranking.orderTeams(pairs, engine.predict(trees, pairs.x, pairs.width).map((points, i) => points + (pairs.add?.[i] || 0))).map(row => ({ ...row, inputs: described[row.team] }));
+  const add = (title, where, actual, note, shown) => yardsticks.push({
+    name: title, where, note, places: Object.fromEntries(teams.map((team, i) => [team, actual[i]])),
     shown: Object.fromEntries(teams.map((team, i) => [team, shown ? shown(team, actual[i]) : actual[i] === null ? "" : String(actual[i])])),
     agreement: ranking.agreement(rows.map(row => row.rank), rows.map(row => actual[teams.indexOf(row.team)])),
   });
@@ -376,19 +398,19 @@ async function ranked(league, p, games, sums, trees, group = { name: "SEC", memb
     const overall = ranking.standings(college.finished(games, season, week), teams);
     if (!all) {
       const own = ranking.standings(college.finished(games, season, week, teams), teams);
-      add(`${group.name} standing`, `${group.name} standings`, teams.map(team => own[team].place),
-        `The standing is by win percentage in ${group.name} games before ${entering}, without the championship game. Teams with the same percentage share a place; the conference's own tie-breakers aren't applied.`);
-      columns[`${group.name} record`] = Object.fromEntries(teams.map(team => [team, own[team].record]));
+      add(`${name} standing`, `${name} standings`, teams.map(team => own[team].place),
+        `The standing is by win percentage in ${name} games before ${entering}, without the championship game. Teams with the same percentage share a place; the conference's own tie-breakers aren't applied.`);
+      columns[`${name} record`] = Object.fromEntries(teams.map(team => [team, own[team].record]));
     }
     columns["All games"] = Object.fromEntries(teams.map(team => [team, overall[team].record]));
     const polls = await pollsFor(games, season, week, teams);
-    for (const [kind, name, where] of [["cfp", "Committee", "playoff committee's ranking"], ["ap", "AP poll", "AP poll"]]) {
+    for (const [kind, title, where] of [["cfp", "Committee", "playoff committee's ranking"], ["ap", "AP poll", "AP poll"]]) {
       if (!polls[kind]) {
         notes.push(`There is no ${where} on file for ${entering}.${kind === "cfp" ? " The committee first ranks teams in November." : ""}`);
         continue;
       }
       const { date, ranks } = polls[kind], when = new Date(date).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" });
-      add(name, where, all ? teams.map(team => ranks[team] ?? null) : ranking.orderOf(ranks, teams), `The ${where} of ${when}, from ESPN. ${all ? "Teams it doesn't rank are unranked and aren't compared." : `The comparison uses the ranked teams' order within the ${group.name}, with the national rank beside it; unranked teams have no place.`}`,
+      add(title, where, all ? teams.map(team => ranks[team] ?? null) : ranking.orderOf(ranks, teams), `The ${where} of ${when}, from ESPN. ${all ? "Teams it doesn't rank are unranked and aren't compared." : `The comparison uses the ranked teams' order within the ${name}, with the national rank beside it; unranked teams have no place.`}`,
         (team, place) => place === null ? "unranked" : all ? String(ranks[team]) : `${place} (no. ${ranks[team]})`);
     }
     if (all) add("Overall record", "overall records", teams.map(team => overall[team].place),
@@ -413,7 +435,7 @@ async function heldWeeks(league) {
 async function lessonFor(league, trial = null, pin = pinned()) {
   const now = pin.now ||= await currentWeek(league), { settings: saved, lost } = await settingsOf(league), model = LEAGUES[league], settings = trial || saved;
   if (lost) throw new Error("The phone couldn't read the saved training settings. Try again, or save them again first.");
-  const { games, sums } = await load(league, now.season, settings, pin.rowsOf), p = model.prepare(games, sums, now.season, now.week, settings);
+  const { games, sums, about } = await load(league, now.season, settings, pin.rowsOf), p = model.prepare(games, sums, now.season, now.week, settings, about);
   // A stand-in for a copy that can't be read now is good enough to look at, not to learn from.
   if (anyUnread([...playKeys(league, now.season, settings), ...gameKeys(league, now.season, settings)])) throw new Error("The phone couldn't read some saved results. Try again in a moment.");
   return { now, settings, p, lesson: model.lessons(p), known: await heldWeeks(league) };
@@ -511,9 +533,9 @@ async function trialLesson(league, trial, pin) {
 async function stampOf(league, years, through, rowsOf = newestRows) {
   const read = async keys => (await Promise.all(keys.map(rowsOf))).flatMap(file => file?.rows || []), wanted = new Set(years);
   const games = (await read(league === "nfl" ? ["nfl-games"] : years.map(year => `college-games-${year}`))).filter(game => wanted.has(game.season) && orderOf(game) <= through);
-  // ESPN's numbers and the conferences came later and aren't results, so they don't count.
+  // ESPN's numbers and the conferences came later and aren't results, so they don't count. The quarterbacks are in the history.
   const ids = new Set(games.map(game => game.game_id ?? game.id)), sums = (await read(years.map(year => `${league}-plays-${year}`))).filter(row => ids.has(row[0]));
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([games.map(({ espn, conf, ...game }) => game), sums]))));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([games.map(({ espn, conf, home_qb_id, away_qb_id, ...game }) => game), sums, ...(league === "nfl" ? nfl.quarterbackHistory(games, (await aboutGames(Math.max(...years), rowsOf)).known, Math.max(...years)) : [])]))));
   return Array.from(hash.subarray(0, 16), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 const orderOf = game => 100 * game.season + game.week;
@@ -743,7 +765,7 @@ const ready = (async () => {
   await engine.start(await (await fetch("../stockpig.wasm")).arrayBuffer());
   packed = await (await fetch("../pack/index.json")).json();
 })();
-const ANSWERS = { report, groupRanking, refresh, liveScores, estimate, train, stop, saveSettings, backtest, trials, forgetTrials, estimateSearch, optimize, best };
+const ANSWERS = { report, chooseStarter, groupRanking, refresh, liveScores, estimate, train, stop, saveSettings, backtest, trials, forgetTrials, estimateSearch, optimize, best };
 
 onmessage = async ({ data: { id, name, args, broken, why } }) => {
   if (broken) return hired.get(broken)?.(why);

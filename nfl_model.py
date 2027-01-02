@@ -5,6 +5,9 @@ defence, home field, and opponent-adjusted ratings, with a random forest. The fo
 grown again before every past week, from only the games before it. Those held-out
 predictions give the honest errors behind the win chances and score ranges.
 
+What the forest can't know from recent form, such as another quarterback, is added to its
+predictions in points, for past weeks as well as coming ones (see quarterbacks.py).
+
 No page code and no downloads here: see nfl_data.py and pages/nfl_scores.py.
 """
 
@@ -21,6 +24,7 @@ from sklearn.ensemble import RandomForestRegressor
 
 import blood_stats
 import held_out
+import quarterbacks
 import score_outcomes
 from training import NflTraining
 
@@ -109,6 +113,8 @@ class Forecast:
     effects: pd.DataFrame
     training: dict
     seconds: dict[str, float] = field(default_factory=dict)
+    # Whether the assumed quarterbacks count, see Trained.
+    adjusted: bool = False
 
 
 def seasons_needed(season: int, settings: NflTraining = NflTraining()) -> list[int]:
@@ -513,6 +519,9 @@ class Prepared:
     x: np.ndarray
     team_stats: pd.DataFrame
     seconds: dict[str, float]
+    # One row per row: who is assumed to start at quarterback, and the points that adds.
+    more: pd.DataFrame
+    known: quarterbacks.Known
 
     @property
     def target(self) -> int:
@@ -539,19 +548,30 @@ class Trained:
     range_held: float
     facts: dict
     seconds: dict[str, float]
+    # Whether its past errors count the quarterbacks. A model saved before that predicts as it did then.
+    adjusted: bool = False
 
 
 def prepare(
-    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining = NflTraining()
+    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining = NflTraining(),
+    known: quarterbacks.Known | None = None, usual: frozenset[str] = frozenset(),
+    chosen: dict[str, tuple] | None = None,
 ) -> Prepared:
+    """``known`` is nfl_data.load_quarterbacks's. In the games named in ``usual``, the usual starters play.
+    ``chosen`` replaces a game's assumed starters, see quarterbacks.add_points.
+    """
     start = time.perf_counter()
     rows = team_games(games, game_sums(plays), int(season), int(week), settings)
     added = time.perf_counter()
-    inputs, team_stats = build_inputs(rows, _order(int(season), int(week)), settings)
+    target = _order(int(season), int(week))
+    inputs, team_stats = build_inputs(rows, target, settings)
     done = time.perf_counter()
+    known = known or quarterbacks.Known()
+    more = quarterbacks.add_points(known, rows, games, target, settings, _order(int(season) - TEST_SEASONS, 1), MOVED, usual, chosen)
     return Prepared(
         int(season), int(week), settings, games, rows, inputs.to_numpy(float), team_stats,
-        {"Add up plays by game": added - start, "Team form and ratings": done - added},
+        {"Add up plays by game": added - start, "Team form and ratings": done - added, "Quarterbacks": time.perf_counter() - done},
+        more, known,
     )
 
 
@@ -569,6 +589,7 @@ def train(prepared: Prepared, known: dict[str, np.ndarray] | None = None, progre
     fitted = time.perf_counter()
     predicted, average = walk_forward(rows, x, season, seasons, known, progress)
 
+    predicted = predicted + prepared.more["points"].to_numpy()
     past = _wide(rows, expected=predicted, average=average, points=points).dropna().reset_index(drop=True)
     past = past.rename(columns={"points_home": "home_score", "points_away": "away_score"})
     lines = prepared.games.set_index("game_id").loc[past["game_id"]]
@@ -591,7 +612,7 @@ def train(prepared: Prepared, known: dict[str, np.ndarray] | None = None, progre
         "Grow the forest": fitted - clock,
         "Grow it again for past weeks": refitted - fitted,
         "Check past win chances": time.perf_counter() - refitted,
-    })
+    }, adjusted=True)
 
 
 def predict(prepared: Prepared, trained: Trained) -> Forecast:
@@ -600,7 +621,12 @@ def predict(prepared: Prepared, trained: Trained) -> Forecast:
     rows, x, past = prepared.rows, prepared.x, trained.tested
     ahead = (rows["order"] >= prepared.target).to_numpy() & ~np.isnan(x).any(axis=1)
     ahead &= ahead[np.arange(len(rows)) ^ 1]
-    coming = _wide(rows[ahead], expected=trained.model.predict(x[ahead]))
+    more = prepared.more[ahead]
+    gain = more["points"].to_numpy() if trained.adjusted else np.zeros(len(more))
+    coming = _wide(
+        rows[ahead], expected=trained.model.predict(x[ahead]) + gain, passer=more["passer"].to_numpy(object), passer_points=gain,
+        passer_assumed=more["assumed"].to_numpy(object), passer_others=more["others"].to_numpy(object),
+    )
     about = prepared.games.set_index("game_id").loc[coming["game_id"]]
     for name in ("gameday", "gametime", "location", "stadium", "home_score", "away_score", "spread_line", "total_line"):
         coming[name] = about[name].to_numpy()
@@ -621,6 +647,7 @@ def predict(prepared: Prepared, trained: Trained) -> Forecast:
         team_stats=prepared.team_stats,
         effects=trained.effects,
         training=trained.facts,
+        adjusted=trained.adjusted,
         seconds={
             **prepared.seconds, **{name + " (when trained)": value for name, value in trained.seconds.items()},
             "Win chances and score ranges": time.perf_counter() - clock,
@@ -629,10 +656,11 @@ def predict(prepared: Prepared, trained: Trained) -> Forecast:
 
 
 def forecast(
-    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining = NflTraining()
+    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining = NflTraining(),
+    known: quarterbacks.Known | None = None,
 ) -> Forecast:
     """Train and predict in one go, saving nothing."""
-    prepared = prepare(games, plays, season, week, settings)
+    prepared = prepare(games, plays, season, week, settings, known)
     return predict(prepared, train(prepared))
 
 

@@ -16,8 +16,10 @@ beside the actual scores.
 - Every past week is tested with a forest grown only from the games before it. Those answers are kept,
   so later runs only test what is new. The app comes with them for the default settings. Any other
   setting is tested on the phone, which says how long it will take before it starts.
+- An opened NFL game shows each team's assumed quarterback and what he adds or takes away in points. Another one can be
+  chosen: the prediction changes without training, and the choice ends with the game.
 - New results load by themselves while the app is on screen, straight from nflverse and
-  SportsDataverse. Each file is asked about at most every five minutes and ESPN's polls every hour,
+  SportsDataverse. Each file is asked about at most every five minutes, and ESPN's polls and the depth charts every hour,
   and less often after a server refuses. Refresh, in Settings, asks at once, each file at most once a minute,
   and never trains. Only the needed columns are downloaded. Models
   and settings stay on the phone; GitHub and ESPN can see its IP address, as with any download.
