@@ -244,8 +244,9 @@ st.caption(
     "These seasons are a good test, but not an untouched one. The forest's leaf size and inputs per split were chosen on "
     "2017 to 2023. An earlier rough check of three forests had used some games from 2024 to 2026, the settings for team form "
     "and ratings were chosen on 2023 to 2025, and the number of trees was raised after seeing how much chance moved the "
-    "2026 Week 17 predictions. The points for a quarterback were fitted on 2016 to 2023, but rating him was chosen over simply "
-    "marking backups after seeing both on 2024 to 2026."
+    "2026 Week 17 predictions."
+    + (" The points for a quarterback were fitted on 2016 to 2023. But rating him was picked after an earlier design, which only "
+       "marked backups, had failed on 2024 to 2026, so these errors may flatter the model a little." if result.adjusted else "")
 )
 paper.figure(charts.errors(result.errors.all_residuals), "Held-out errors, in three-point bands.")
 

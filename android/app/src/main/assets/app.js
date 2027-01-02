@@ -895,9 +895,9 @@ function starters(d, game) {
     const options = [...others, ["", "Another backup"]];
     return h("div.starter", null,
       open ? h("label", null, `${team} quarterback`, h("select", { onchange: e => choose(side, e.target.value === (usual || "") ? null : e.target.value) },
-        options.map(([id, who]) => h("option", { value: id, selected: id === (passer || "") }, who + (id === (usual || "") ? " (assumed)" : "")))))
+        options.map(([id, who]) => h("option", { value: id, selected: id === (passer || "") }, who + (assumed !== undefined && id === (usual || "") ? " (assumed)" : "")))))
         : h("p", null, h("b", null, `${team} quarterback: `), name || "a backup"),
-      h("p.small", null, `${pointsText(points)[0].toUpperCase()}${pointsText(points).slice(1)}${assumed !== undefined ? ", your choice" : ""}`));
+      h("p.small", null, `${assumed !== undefined ? "Your choice" : "Assumed"}: ${pointsText(points)}`));
   };
   return h("div.starters", null, h("div.row", null, one(1), one(0)),
     h("p.small", null, "The points say how this quarterback compares with those behind the team's recent games. ",
@@ -1185,11 +1185,12 @@ function accuracySection(d) {
       + (d.range_held ? `The 80% ranges held the real score ${percent(d.range_held)} of the time.` : "")),
     table("Error on past games, in points per team. Lower is better, except for R\u00b2.", ["Prediction", "MAE", "RMSE", "R\u00b2"],
       d.accuracy.map(a => [a.Prediction, fixed(a.MAE, 2), fixed(a.RMSE, 2), fixed(a["R\u00b2"], 3)])),
-    d.by_season && table("Average error (MAE) season by season." + (JSON.stringify(d.used) === JSON.stringify(d.defaults) ? " The default settings were chosen on 2023 to 2025, so 2026 is the fairest test." : ""),
+    d.by_season && table("Average error (MAE) season by season." + (JSON.stringify(d.used) === JSON.stringify(d.defaults) ? " The default settings were chosen on 2023 to 2025." : ""),
       ["Season", "Model", "Line", "Average", "Games"],
       d.by_season.map(s => [s.Season, fixed(s["This model"], 2), fixed(s["Betting line"], 2), fixed(s["League average"], 2), String(s.Games)])),
     d.calibration && reliabilityFigure(d.calibration),
     prose("p", "Every past week was predicted by a forest grown only from the games before it, so none of these games was known in advance."),
+    league === "nfl" && !d.old_method && prose("p", "These errors may still flatter the model a little. The way quarterbacks count was picked after an earlier design had failed on the 2024 to 2026 seasons, so it wasn't tested on games nobody had looked at."),
     prose("p", `With $n = ${d.errors.length}$ past games, a chance near 50% could be off by about ${Math.round(100 / Math.sqrt(d.errors.length) * 1.96 / 2)} points either way from the sample size alone.`));
 }
 

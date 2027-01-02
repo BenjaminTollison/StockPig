@@ -9,7 +9,7 @@ phone.grow = job => { grown++; return engine.grow({ ...job, rules: { ...job.rule
 const ask = await open(), out = {};
 await ask("train", "nfl");
 const first = await ask("report", "nfl"), before = [grown, JSON.stringify(kept.models)];
-const game = first.games.find(each => each.passers[0].others.length > 1), id = game.game_id, find = made => made.games.find(each => each.game_id === id);
+const game = first.games.find(each => !each.final && each.passers[0].others.length > 1), id = game.game_id, find = made => made.games.find(each => each.game_id === id);
 const other = game.passers[0].others.find(([who]) => who !== game.passers[0].passer);
 out.plain = game;
 out.other = other;

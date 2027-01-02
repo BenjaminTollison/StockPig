@@ -197,7 +197,7 @@ class PhonePageTests(unittest.TestCase):
 
     def test_the_quarterbacks_are_shown_and_can_be_changed(self):
         found = self.results["starters"]
-        for text in ("N0 quarterback Al First Bo Backup (assumed) Another backup", "\u22122.0 points", "N1 quarterback Cy Starter (assumed) Another backup", "No points, your choice",
+        for text in ("N0 quarterback Al First Bo Backup Another backup", "Assumed: \u22122.0 points", "N1 quarterback Cy Starter (assumed) Another backup", "Your choice: no points",
                      "uses your choice until the game is over"):
             self.assertIn(text, found["text"])
         # Another one, and back to the one assumed. Each is followed by new predictions, never by training.
@@ -209,6 +209,9 @@ class PhonePageTests(unittest.TestCase):
             self.assertNotIn("quarterback:", page)
         self.assertIn("Predictions can now count who starts at quarterback", found["old"])
         self.assertIn("until then it predicts as before", found["old_settings"])
+        # How the design was picked is said where the errors are, for the models that use it.
+        said = "picked after an earlier design had failed on the 2024 to 2026 seasons"
+        self.assertEqual([said in page for page in (found["text"], found["old"], self.results["college"])], [True, False, False])
 
     def test_only_the_button_trains(self):
         self.assertEqual(self.results["asked"].count("refresh"), 4)
