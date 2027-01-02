@@ -541,6 +541,22 @@ await live.press("Survival report");
 const plan = () => /For the pick'em, take .*? in (Week \d+)/.exec(live.text())?.[1] ?? null;
 results.kickoff = [plan()]; await live.pass(1000); results.kickoff.push(plan()); await live.pass(1100); results.kickoff.push(plan());
 
+// Each team's assumed quarterback, and choosing another.
+const passing = await open({ ...usual, chooseStarter: null }, now), since = passing.questions.length;
+results.starters = { text: passing.text() };
+await passing.choose("N0 quarterback", "a1");
+await passing.choose("N1 quarterback", "b1");
+results.starters.asked = passing.questions.slice(since);
+const off = structuredClone(file);
+for (const g of off.nfl.games) g.kickoff = new Date(now - 60_000).toISOString();
+results.starters.started = (await open({ ...usual, report: league => off[league] }, now)).text();
+const ahead = structuredClone(file);
+ahead.nfl.old_method = true;
+for (const g of ahead.nfl.games) delete g.passers;
+const earlier = await open({ ...usual, report: league => ahead[league] }, now);
+results.starters.old = earlier.text();
+results.starters.old_settings = await earlier.gear();
+
 // A favourite that has never lost in the sample is still not certain.
 const sure = structuredClone(file);
 for (const g of sure.nfl.games) g.expected = [900, 100];

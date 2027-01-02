@@ -14,11 +14,13 @@ import polars as pl
 import held_out
 import nfl_data
 import nfl_model
+import quarterbacks
 import rankings
 import training
 from training import NflTraining
 
 LEAGUE = "nfl"
+OLD_METHOD = "The model now counts who starts at quarterback. Train it to use that; until then it predicts as before."
 
 
 @dataclass
@@ -42,11 +44,11 @@ def load_plays(season: int, settings: NflTraining) -> pl.DataFrame:
 
 def train(
     games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining,
-    previous: training.Record | None = None, progress=None,
+    previous: training.Record | None = None, progress=None, known_passers: quarterbacks.Known | None = None,
 ) -> training.Record:
     """Train for this week and save the model. Only the Train button calls this."""
     start = time.perf_counter()
-    prepared = nfl_model.prepare(games, plays, season, week, settings)
+    prepared = nfl_model.prepare(games, plays, season, week, settings, known_passers)
     with held_out.Kept(LEAGUE) as known:
         trained = nfl_model.train(prepared, known, progress)
     model_row = trained.accuracy.iloc[0]
@@ -61,23 +63,32 @@ def train(
 
 
 def make(
-    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining, record: training.Record
+    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, settings: NflTraining, record: training.Record,
+    known_passers: quarterbacks.Known | None = None, chosen: dict[str, tuple] | None = None,
 ) -> NflWeek:
     """Predict with a saved model. Team inputs are fresh, worked out the way the model learned them."""
     if not training.may_predict(record, season, week, training.games_from(games, season, week)):
         raise ValueError("This model has already seen results from this week.")
-    prepared = nfl_model.prepare(games, plays, season, week, record.settings_of(LEAGUE))
+    prepared = nfl_model.prepare(games, plays, season, week, record.settings_of(LEAGUE), known_passers, chosen=chosen)
+    trained = training.load_model(LEAGUE, record)
     return NflWeek(
-        forecast=nfl_model.predict(prepared, training.load_model(LEAGUE, record)),
+        forecast=nfl_model.predict(prepared, trained),
         record=record,
-        changes=training.out_of_date(LEAGUE, record, settings, training.known_results(prepared.results())),
+        changes=[
+            *([] if trained.adjusted or known_passers is None else [OLD_METHOD]),
+            *training.out_of_date(LEAGUE, record, settings, training.known_results(prepared.results())),
+        ],
         stats_through=_through(prepared),
     )
 
 
-def rank(games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, record: training.Record) -> rankings.Ranked:
+def rank(
+    games: pd.DataFrame, plays: pl.DataFrame, season: int, week: int, record: training.Record,
+    known_passers: quarterbacks.Known | None = None,
+) -> rankings.Ranked:
     """The teams in a saved model's order entering a week it hasn't seen."""
     if not training.may_predict(record, season, week, training.games_from(games, season, week)):
         raise ValueError("This model has already seen results from this week.")
-    forest = training.load_model(LEAGUE, record).model
-    return rankings.nfl_ranked(games, plays, season, week, record.settings_of(LEAGUE), forest)
+    trained = training.load_model(LEAGUE, record)
+    known = known_passers if trained.adjusted else None
+    return rankings.nfl_ranked(games, plays, season, week, record.settings_of(LEAGUE), trained.model, known)

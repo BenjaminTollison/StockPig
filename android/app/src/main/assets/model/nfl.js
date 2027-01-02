@@ -3,6 +3,7 @@
 
 import * as engine from "./engine.js";
 import { number } from "./files.js";
+import * as quarterbacks from "./quarterbacks.js";
 
 export const RULES = { trees: 1000, minLeaf: 70, looksAt: 3, seed: 42 };
 export const DEFAULTS = { history_games: 24, half_life_games: 6, train_seasons: 3 };
@@ -14,8 +15,8 @@ export const GAME_COLUMNS = [
   "game_id", "season", "week", "game_type", "gameday", "gametime", "home_team", "away_team", "location",
   "home_score", "away_score", "spread_line", "total_line",
 ];
-/** ESPN's number for each game, for the live scores. The model doesn't need it. */
-export const GAME_EXTRAS = ["espn"];
+/** ESPN's number for each game, for the live scores, and who started at quarterback. */
+export const GAME_EXTRAS = ["espn", "home_qb_id", "away_qb_id"];
 export const TEAMS = {
   ARI: "Arizona Cardinals", ATL: "Atlanta Falcons", BAL: "Baltimore Ravens", BUF: "Buffalo Bills", CAR: "Carolina Panthers",
   CHI: "Chicago Bears", CIN: "Cincinnati Bengals", CLE: "Cleveland Browns", DAL: "Dallas Cowboys", DEN: "Denver Broncos",
@@ -94,8 +95,24 @@ export function defaultWeek(games, season) {
   return waiting.length ? Math.min(...waiting.map(game => game.week)) : Math.max(...listed.map(game => game.week));
 }
 
-/** A week's games and inputs, before any model is involved. `sums` holds addUp()'s rows of every season needed. */
-export function prepare(games, sums, season, week, settings) {
+const withStarters = (game, known) => ({ ...game, at: Date.parse(kickoff(game.gameday, game.gametime)) || null, known, starters: [game.home_qb_id ?? null, game.away_qb_id ?? null] });
+
+/** All that the quarterbacks' points in finished games rest on, whatever the settings: who started, who was assumed to, and the passing until then. */
+export function quarterbackHistory(games, known, last) {
+  const rows = games.map(game => withStarters({ ...game, home: now(game.home_team), away: now(game.away_team), order: orderOf(game.season, game.week) }, game.home_score !== null))
+    .sort((a, b) => a.order - b.order || (a.game_id < b.game_id ? -1 : 1));
+  const end = Math.max(0, ...rows.map(game => game.order));
+  return [
+    rows.map(game => game.starters), quarterbacks.addPoints(known, rows, end + 1, DEFAULTS, orderOf(last - TEST_SEASONS, 1)).map(side => side.passer),
+    [...known.passing].map(([passer, played]) => [passer, played.filter(([order]) => order <= end)]).filter(([, played]) => played.length).sort(([a], [b]) => (a < b ? -1 : 1)),
+  ];
+}
+
+/**
+ * A week's games and inputs, before any model is involved. `sums` holds addUp()'s rows of every season needed.
+ * `about` is what the forest can't know from recent form: {known, chosen}, see quarterbacks.js.
+ */
+export function prepare(games, sums, season, week, settings, about = {}) {
   const first = seasonsNeeded(season, settings)[0], target = orderOf(season, week);
   games = games.filter(game => game.season >= first && game.season <= season).map(game => ({
     ...game, home: now(game.home_team), away: now(game.away_team), order: orderOf(game.season, game.week),
@@ -152,7 +169,8 @@ export function prepare(games, sums, season, week, settings) {
     };
   }
   const ready = r => { for (let k = 0; k < WIDE; k++) if (Number.isNaN(x[r * WIDE + k])) return false; return true; };
-  return { season, week, target, settings, games, order, points, x, teamStats, ready: Array.from({ length: n }, (_, r) => ready(r)) };
+  const known_to = about.known || quarterbacks.known([], [], []), more = quarterbacks.addPoints(known_to, games.map((game, g) => withStarters(game, !Number.isNaN(points[2 * g]))), target, settings, orderOf(season - TEST_SEASONS, 1), about.chosen);
+  return { season, week, target, settings, games, order, points, x, teamStats, more, names: known_to.names, ready: Array.from({ length: n }, (_, r) => ready(r)) };
 }
 
 function rates(sums, offence) {
@@ -162,15 +180,15 @@ function rates(sums, offence) {
 }
 
 /** Every pairing at both homes, added to the week as unplayed games so prepare() reads them like any other. */
-export function pairings(games, sums, season, week, settings) {
+export function pairings(games, sums, season, week, settings, about = {}) {
   const teams = [...new Set(games.filter(game => game.season === season).flatMap(game => [now(game.home_team), now(game.away_team)]))].sort();
   const pairs = teams.flatMap(home => teams.filter(away => away !== home).map(away => (
-    { game_id: `pair_${home}_${away}`, season, week, home_team: home, away_team: away, location: "Home", home_score: null, away_score: null })));
-  const p = prepare([...games, ...pairs], sums, season, week, settings), rows = [];
+    { game_id: `pair_${home}_${away}`, season, week, home_team: home, away_team: away, location: "Home", home_score: null, away_score: null, usual: true })));
+  const p = prepare([...games, ...pairs], sums, season, week, settings, about), rows = [];
   p.games.forEach((game, g) => { if (game.game_id.startsWith("pair_")) rows.push(2 * g, 2 * g + 1); });
   if (!rows.every(r => p.ready[r])) throw new Error("Some teams have too few earlier games to be ranked.");
   return {
-    teams, stats: p.teamStats, x: take(p, rows), width: WIDE,
+    teams, stats: p.teamStats, x: take(p, rows), width: WIDE, add: rows.map(r => p.more[r].points),
     sides: rows.map(r => { const game = p.games[r >> 1]; return r % 2 ? [game.away, game.home] : [game.home, game.away]; }),
   };
 }
@@ -214,7 +232,7 @@ export function testedGames(p, lesson, answers) {
   const expected = new Map(), average = new Map();
   lesson.weeks.forEach((week, i) => {
     const plain = mean(week.y);
-    week.rows.forEach((r, k) => { expected.set(r, answers[i][k]); average.set(r, plain); });
+    week.rows.forEach((r, k) => { expected.set(r, answers[i][k] + p.more[r].points); average.set(r, plain); });
   });
   const tested = [];
   p.games.forEach((game, g) => {
@@ -336,15 +354,19 @@ export const followed = games => games.filter(game => game.espn && game.gameday 
 /** The games with a final score, among those the app shows. */
 export const counted = games => games.filter(game => game.home_score !== null && game.away_score !== null).length;
 
-/** Every listed game from the prepared week to the end of its season, with expected scores. */
-export function comingGames(p, trees) {
+/** Every listed game from the prepared week to the end of its season, with expected scores. `adjusted`: with the points for the assumed quarterbacks. */
+export function comingGames(p, trees, adjusted = true) {
   const rows = [];
   for (let r = 0; r < p.points.length; r += 2) if (p.order[r] >= p.target && p.ready[r] && p.ready[r + 1]) rows.push(r, r + 1);
   const predicted = engine.predict(trees, take(p, rows), WIDE);
   const games = [];
   for (let i = 0; i < rows.length; i += 2) {
     const game = p.games[rows[i] >> 1];
-    games.push(shown(game, [predicted[i], predicted[i + 1]]));
+    const said = [p.more[rows[i]], p.more[rows[i + 1]]], named = id => [id, p.names[id] || "the backup"];
+    games.push({
+      ...shown(game, [0, 1].map(s => predicted[i + s] + (adjusted ? said[s].points : 0))),
+      ...(adjusted ? { passers: said.map(({ passer, points, others, assumed }) => ({ passer, name: p.names[passer] || null, points, others: others.map(named), assumed })) } : {}),
+    });
   }
   return inOrder(games);
 }

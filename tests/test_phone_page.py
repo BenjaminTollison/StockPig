@@ -49,6 +49,11 @@ def league(name: str) -> dict:
                 "week": week, "game_id": f"{week}-{i}", "home": teams[home], "away": teams[away], "neutral": False, "regular": True,
                 "kickoff": f"2027-01-{week - 14:02}T18:00Z", "expected": [24.0 + home, 20.0 + away], "line": [3.0, 44.5] if nfl else None,
                 "final": None,
+                # The home team's usual man is out, and somebody chose another one for the visitors.
+                **({"passers": [
+                    {"passer": "a2", "name": "Bo Backup", "points": -2.04, "others": [["a1", "Al First"], ["a2", "Bo Backup"]]},
+                    {"passer": None, "name": None, "points": 0.02, "others": [["b1", "Cy Starter"]], "assumed": "b1"},
+                ]} if nfl else {}),
             }
             for week, pairs in ((17, ((0, 1), (2, 3))), (18, ((1, 2), (3, 0)))) for i, (home, away) in enumerate(pairs)
         ],
@@ -189,6 +194,21 @@ class PhonePageTests(unittest.TestCase):
         self.assertIn("NFL Team Rankings entering Week 17, 2026", self.results["nfl_ranking"])
         self.assertIn("The biggest disagreement is Team N0, 3 places higher in the model.", self.results["nfl_ranking"])
         self.assertEqual(self.results["back"], [True, True, False])
+
+    def test_the_quarterbacks_are_shown_and_can_be_changed(self):
+        found = self.results["starters"]
+        for text in ("N0 quarterback Al First Bo Backup (assumed) Another backup", "\u22122.0 points", "N1 quarterback Cy Starter (assumed) Another backup", "No points, your choice",
+                     "uses your choice until the game is over"):
+            self.assertIn(text, found["text"])
+        # Another one, and back to the one assumed. Each is followed by new predictions, never by training.
+        self.assertEqual(found["asked"], [["chooseStarter", "17-0", 0, "a1"], ["report", "nfl"], ["chooseStarter", "17-0", 1, None], ["report", "nfl"]])
+        # Nothing to choose once it has kicked off, in an earlier version's model, or in college.
+        self.assertIn("N0 quarterback: Bo Backup", found["started"])
+        self.assertNotIn("Al First", found["started"])
+        for page in (found["old"], self.results["college"]):
+            self.assertNotIn("quarterback:", page)
+        self.assertIn("Predictions can now count who starts at quarterback", found["old"])
+        self.assertIn("until then it predicts as before", found["old_settings"])
 
     def test_only_the_button_trains(self):
         self.assertEqual(self.results["asked"].count("refresh"), 4)

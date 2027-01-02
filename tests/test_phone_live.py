@@ -69,7 +69,7 @@ class PhoneLiveTests(unittest.TestCase):
         self.assertFalse(self.found["by_itself"])
 
     def test_an_earlier_versions_schedule_is_replaced_once(self):
-        self.assertEqual(self.found["upgrade"], [0, 1, 1, True])
+        self.assertEqual(self.found["upgrade"], [0, 1, 2, True])
 
     def test_an_earlier_versions_conferences_are_filled_in_offline(self):
         # All eleven groups, as with a new copy, and nothing is written over the phone's own files. A team with another number

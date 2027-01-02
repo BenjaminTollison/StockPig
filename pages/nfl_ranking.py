@@ -9,7 +9,7 @@ import paper
 import ranking_page
 import rankings
 from data_watch import data_line, data_version, first_seen
-from nfl_page import load_games, load_season_plays
+from nfl_page import load_games, load_quarterbacks, load_season_plays
 from ranking_page import Yardstick
 from training_box import training_box
 
@@ -24,7 +24,7 @@ LABELS = {
 @st.cache_data(show_spinner="Predicting every pairing...", max_entries=20)
 def ranked_teams(season: int, week: int, version, _record, model: str) -> rankings.Ranked:
     plays = load_season_plays(tuple(nfl_model.seasons_needed(season, _record.settings_of("nfl"))), version)
-    return nfl_report.rank(load_games(), plays, season, week, _record)
+    return nfl_report.rank(load_games(), plays, season, week, _record, load_quarterbacks(season, version))
 
 
 head = paper.start("NFL Team Rankings")

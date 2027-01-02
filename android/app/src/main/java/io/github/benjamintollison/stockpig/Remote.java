@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
 
 /**
  * The published files, and only those: the page names a file, never an address. Each file is asked
- * about at most every five minutes (ESPN's polls every hour), or once a minute when the person
+ * about at most every five minutes (ESPN's polls and the depth charts every hour), or once a minute when the person
  * presses the button, and a server that refuses is left alone for longer each time. The page downloads just the parts of a file it needs.
  */
 final class Remote {
@@ -41,7 +41,7 @@ final class Remote {
     private static final String ESPN = "https://site.api.espn.com/apis/site/v2/sports/football/college-football/rankings";
     private static final String ESPN_PRESEASON =
             "https://sports.core.api.espn.com/v2/sports/football/leagues/college-football/seasons/%s/types/1/weeks/1/rankings/1";
-    private static final Pattern YEARLY = Pattern.compile("(nfl-plays|college-plays|college-games)-(20\\d\\d)");
+    private static final Pattern YEARLY = Pattern.compile("(nfl-plays|nfl-passing|nfl-charts|nfl-injuries|college-plays|college-games)-(20\\d\\d)");
     private static final Pattern LIVE = Pattern.compile("live-(nfl|college)-(20\\d{6})");
     private static final Pattern POLLS = Pattern.compile("polls-(20\\d\\d)-(\\d{1,2})");
 
@@ -100,6 +100,9 @@ final class Remote {
         if (m.matches()) {
             switch (m.group(1)) {
                 case "nfl-plays": return NFLVERSE + "pbp/play_by_play_" + m.group(2) + ".parquet";
+                case "nfl-passing": return NFLVERSE + "stats_player/stats_player_week_" + m.group(2) + ".parquet";
+                case "nfl-charts": return NFLVERSE + "depth_charts/depth_charts_" + m.group(2) + ".parquet";
+                case "nfl-injuries": return NFLVERSE + "injuries/injuries_" + m.group(2) + ".parquet";
                 case "college-plays": return SPORTSDATAVERSE + "espn_cfb_pbp/play_by_play_" + m.group(2) + ".parquet";
                 default: return SPORTSDATAVERSE + "cfb_schedules/cfb_schedules_" + m.group(2) + ".parquet";
             }
@@ -121,7 +124,8 @@ final class Remote {
         if (!onScreen || !due(file, address, pressed)) {
             return Answer.json("state", "wait", "until", held(address) ? notes.getLong("hold-" + server(address), 0) : 0, "checked", notes.getLong("checked-" + file, 0), "problem", notes.getString("problem-" + file, ""));
         }
-        begin(file, CHECK_MS);
+        // Depth charts are the largest and come out about once a day.
+        begin(file, file.startsWith("nfl-charts") ? POLL_MS : CHECK_MS);
         HttpURLConnection connection = null;
         try {
             // One byte is enough to learn the version and size.

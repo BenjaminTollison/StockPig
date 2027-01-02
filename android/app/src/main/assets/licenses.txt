@@ -30,7 +30,7 @@ SOFTWARE.
 Football data
 ============================================================
 
-NFL games, plays and betting lines: nflverse
+NFL games, plays, betting lines, depth charts and injury reports: nflverse
 https://github.com/nflverse/nflverse-data
 
 College games and plays: SportsDataverse
@@ -39,7 +39,7 @@ https://github.com/sportsdataverse/sportsdataverse-data
 Both are published under the Creative Commons Attribution 4.0 International license (CC BY 4.0):
 https://creativecommons.org/licenses/by/4.0/
 
-Changed by StockPig: only the needed columns are kept, and plays are added up by team and game. The predictions are StockPig's own. Neither project endorses StockPig.
+Changed by StockPig: only the needed columns are kept, and plays are added up by team and game, and quarterbacks are rated. The predictions are StockPig's own. Neither project endorses StockPig.
 
 College polls and the scores of games under way come from ESPN, which has no part in StockPig and doesn't endorse it.
 

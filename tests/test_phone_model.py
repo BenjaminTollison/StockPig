@@ -25,10 +25,11 @@ import training  # noqa: E402
 TREES = 25
 
 
-def phone(league, season, week, settings, schedules, plays, trees=TREES) -> dict:
+def phone(league, season, week, settings, schedules, plays, trees=TREES, quarterbacks=None, chosen=None) -> dict:
     request = {
         "league": league, "season": season, "week": week, "settings": vars(settings), "trees": trees,
         "groups": ["all", "Big Ten"], "schedules": [str(path) for path in schedules], "plays": [str(path) for path in plays],
+        "quarterbacks": quarterbacks or {}, "chosen": chosen or {},
     }
     run = subprocess.run(
         ["node", ROOT / "tests" / "phone_model.mjs"], input=json.dumps(request), capture_output=True, text=True, timeout=600
@@ -69,12 +70,14 @@ class PhoneModelTests(unittest.TestCase):
             with self.subTest(season=season, week=week):
                 seasons = nfl_model.seasons_needed(season, settings)
                 games, plays = nfl_data.load_games(check=False), nfl_data.load_plays(seasons, check=False)
-                prepared = nfl_model.prepare(games, plays, season, week, settings)
+                known = nfl_data.load_quarterbacks(season, check=False)
+                prepared = nfl_model.prepare(games, plays, season, week, settings, known)
                 with mock.patch.object(nfl_model, "TREES", TREES):
                     trained = nfl_model.train(prepared)
                 made = nfl_model.predict(prepared, trained)
                 files = nfl_data.files(seasons)
-                found = phone("nfl", season, week, settings, files[:1], files[1:])
+                passers = {f"nfl-{path.stem.replace('_', '-')}": str(path) for path, *_ in nfl_data.quarterback_files(season)}
+                found = phone("nfl", season, week, settings, files[:1], files[1:1 + len(seasons)], quarterbacks=passers)
 
                 learn = nfl_model._learn_from(
                     prepared.rows, ~np.isnan(prepared.x).any(axis=1) & prepared.rows["points"].notna().to_numpy(),
@@ -99,10 +102,15 @@ class PhoneModelTests(unittest.TestCase):
                     ["week", "gameday", "gametime", "game_id"])["game_id"].tolist())
                 expected = made.games.set_index("game_id")
                 for game in found["games"]:
-                    self.close(game["expected"], expected.loc[game["game_id"], ["expected_home", "expected_away"]])
+                    row = expected.loc[game["game_id"]]
+                    self.close(game["expected"], row[["expected_home", "expected_away"]])
+                    self.close([side["points"] for side in game["passers"]], row[["passer_points_home", "passer_points_away"]])
+                    self.assertEqual([side["passer"] for side in game["passers"]], [row["passer_home"], row["passer_away"]])
+                if week == 17:  # Some usual starters were out.
+                    self.assertGreater(made.games[["passer_points_home", "passer_points_away"]].abs().to_numpy().max(), 1)
                 self.assertEqual(found["results"], training.known_results(prepared.results()))
                 self.assertEqual(found["default_week"], nfl_model.default_week(games, season))
-                ranked = rankings.nfl_ranked(games, plays, season, week, settings, trained.model)
+                ranked = rankings.nfl_ranked(games, plays, season, week, settings, trained.model, known)
                 self.same_ranking(found, ranked, rankings.NFL_OFFENCE, rankings.NFL_DEFENCE)
 
     @unittest.skipUnless(have(nfl_data, [2025]), "uses the published files already on this computer")
